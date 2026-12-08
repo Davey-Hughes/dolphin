@@ -76,6 +76,7 @@ public:
   int TransferInterval() override;
   DataResponse GetData(u32& hi, u32& low) override;
   void SendCommand(u32 command, u8 poll) override;
+  void DoState(PointerWrap& p) override;
 
 private:
   enum class NextAction

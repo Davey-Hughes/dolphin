@@ -10,6 +10,7 @@
 #include <queue>
 #include <thread>
 
+#include "Common/ChunkFile.h"
 #include "Common/CommonTypes.h"
 #include "Common/Flag.h"
 #include "Common/Logging/Log.h"
@@ -439,5 +440,25 @@ DataResponse CSIDevice_GBA::GetData(u32& hi, u32& low)
 
 void CSIDevice_GBA::SendCommand(u32 command, u8 poll)
 {
+}
+
+// A transfer in progress, and on a bus the port's part of it. A state taken
+// with a bus does not load without one, nor the reverse.
+void CSIDevice_GBA::DoState(PointerWrap& p)
+{
+  p.Do(m_next_action);
+  p.Do(m_last_cmd);
+  p.Do(m_timestamp_sent);
+
+  GBALinkPort* port = Host_GetGBALinkPort(m_device_number);
+  bool on_bus = port != nullptr;
+  p.Do(on_bus);
+  if (on_bus != (port != nullptr))
+  {
+    p.SetMeasureMode();
+    return;
+  }
+  if (port)
+    port->DoState(p);
 }
 }  // namespace SerialInterface

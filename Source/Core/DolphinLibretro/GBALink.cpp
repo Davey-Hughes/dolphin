@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "Common/ChunkFile.h"
 #include "Common/CommonTypes.h"
 #include "Common/Logging/Log.h"
 #include "Core/Core.h"
@@ -93,8 +94,8 @@ bool s_attached = false;
 
 // Taken at the attach, and kept until the unload.
 u64 s_span = 0;
-// Where the current retro_run started; not known after an attach or a
-// retro_run that stopped short of its frame end.
+// Where the current retro_run started, kept in a save state; not known after
+// an attach or a retro_run that stopped short of its frame end.
 bool s_edge_known = false;
 u64 s_edge = 0;
 u64 s_frame_end = 0;
@@ -135,16 +136,19 @@ public:
     Attach(nullptr);
   }
 
+  void ReadPeers()
+  {
+    unsigned count = 0;
+    m_connected = GetLinkInterface()->peers(m_handle, &count) >= 0 && count >= 2;
+  }
+
   // After every advance: the peers again when the bus has changed, then the
   // replies that have landed, held with their landing ticks.
   void Receive(u32 wake_flags)
   {
     const retro_link_interface* link = GetLinkInterface();
     if (wake_flags & (RETRO_LINK_WAKE_TOPOLOGY | RETRO_LINK_WAKE_DETACHED))
-    {
-      unsigned count = 0;
-      m_connected = link->peers(m_handle, &count) >= 0 && count >= 2;
-    }
+      ReadPeers();
 
     std::array<u8, MSG_SIZE> msg;
     for (;;)
@@ -222,7 +226,20 @@ public:
     return got;
   }
 
-  void DoState(PointerWrap&) override {}
+  // The replies held, which landed before the frame edge the state is taken
+  // at. Every slot is kept, so the state's size does not change.
+  void DoState(PointerWrap& p) override
+  {
+    u32 count = static_cast<u32>(m_held_count);
+    p.Do(count);
+    m_held_count = std::min<size_t>(count, m_held.size());
+    for (Reply& reply : m_held)
+    {
+      p.Do(reply.landing);
+      p.Do(reply.len);
+      p.Do(reply.data);
+    }
+  }
 
 private:
   struct Reply
@@ -417,6 +434,34 @@ void DetachPorts()
 bool Attached()
 {
   return s_attached;
+}
+
+void DoState(PointerWrap& p)
+{
+  // The CPU stops past the frame-end tick, so the clock at an edge is not the
+  // edge, which the bus has paired with an instant of its timeline.
+  bool edge_known = s_edge_known;
+  u64 edge = s_edge;
+  p.Do(edge_known);
+  p.Do(edge);
+  if (!p.IsReadMode() || !s_attached)
+    return;
+  s_edge_known = edge_known;
+  s_edge = edge;
+
+  // Nothing published before the load bounds the next advance. A state is
+  // taken at a frame edge, where no link event is booked.
+  s_published = false;
+  s_local = 0;
+  s_promise = 0;
+  s_grant = RETRO_LINK_UNBOUNDED;
+
+  // The bus loaded with the state reports no change of membership.
+  for (Port& port : s_ports)
+  {
+    if (port.Handle())
+      port.ReadPeers();
+  }
 }
 
 void FrameStart(Core::System& system)

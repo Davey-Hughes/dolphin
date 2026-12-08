@@ -5,6 +5,8 @@
 
 #include "Common/CommonTypes.h"
 
+class PointerWrap;
+
 namespace Core
 {
 class System;
@@ -22,6 +24,10 @@ void AttachPorts();
 // retro_unload_game, before the core shuts down. Logs the counters.
 void DetachPorts();
 bool Attached();
+// retro_serialize_size, retro_serialize and retro_unserialize, after Dolphin's
+// own state: the tick of the frame edge the ports stand at. A load numbers
+// them from it again.
+void DoState(PointerWrap& p);
 
 // retro_run, around RunSingleFrame: the frame-start advance and the booking of
 // the frame-end and link tick events, then the frame-end publish.
