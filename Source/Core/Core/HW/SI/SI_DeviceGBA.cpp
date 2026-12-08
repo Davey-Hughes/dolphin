@@ -151,12 +151,9 @@ void GBASockServer::ClockSync(Core::System& system)
   // have no idea how far to run; a frontend running both emulators has a clock
   // they are both on, and converts between a GameCube's tick rate and a GBA's
   // itself. Letting the other machine catch up is all that is left, and that is
-  // what RunUpTo does, in the SI device where the wait belongs.
+  // what AwaitReply does, in the SI device where the wait belongs.
   if (LinkPort())
-  {
-    m_last_time_slice = system.GetCoreTiming().GetTicks();
     return;
-  }
 
   if (!m_clock_sync)
     if (!(m_clock_sync = GetNextClock()))
@@ -221,7 +218,7 @@ GBALinkPort* GBASockServer::LinkPort() const
   return Host_GetGBALinkPort(m_device_number);
 }
 
-void GBASockServer::Send(const u8* si_buffer)
+void GBASockServer::Send(const u8* si_buffer, u64 landing_ticks)
 {
   if (!Connect())
     return;
@@ -236,7 +233,7 @@ void GBASockServer::Send(const u8* si_buffer)
 
   if (GBALinkPort* port = LinkPort())
   {
-    port->SendCommand(send_data.data(), len, m_last_time_slice);
+    port->SendCommand(send_data.data(), len, landing_ticks);
     return;
   }
 
@@ -282,19 +279,19 @@ int GBASockServer::Receive(u8* si_buffer, u8 bytes)
   return static_cast<int>(std::min(num_received, recv_data.size()));
 }
 
-void GBASockServer::RunUpTo(u64 ticks)
+bool GBASockServer::AwaitReply(u64 due_ticks)
 {
-  if (GBALinkPort* port = LinkPort())
-  {
-    m_reply_due = ticks;
-    port->AwaitReply(ticks);
-  }
+  GBALinkPort* port = LinkPort();
+  if (!port)
+    return true;
+  m_reply_due = due_ticks;
+  return port->AwaitReply(due_ticks);
 }
 
 void GBASockServer::Flush()
 {
-  // Nothing to flush on a bus: it delivers what was sent, in order, and there
-  // are no replies left over from a poll that timed out.
+  // On a bus the port drops a reply left over from a poll that timed out when
+  // the next command is sent, by the tick the reply landed at.
   if (LinkPort())
     return;
 
@@ -355,15 +352,16 @@ int CSIDevice_GBA::RunBuffer(u8* buffer, int request_length)
                      buffer[0], buffer[1], buffer[2], buffer[3], buffer[4]);
 #endif
       m_sock_server.Flush();  // Clear out any replies we might have timed out waiting for
-      m_sock_server.Send(buffer);
+      m_last_cmd = static_cast<EBufferCommands>(buffer[0]);
+      m_timestamp_sent = m_system.GetCoreTiming().GetTicks();
+      m_sock_server.Send(buffer, m_timestamp_sent + SIDevice_GetGBACommandTime(
+                                                        m_system.GetSystemTimers(), m_last_cmd));
     }
     else
     {
       return -1;
     }
 
-    m_last_cmd = static_cast<EBufferCommands>(buffer[0]);
-    m_timestamp_sent = m_system.GetCoreTiming().GetTicks();
     m_next_action = NextAction::WaitTransferTime;
     return 0;
   }
@@ -381,7 +379,10 @@ int CSIDevice_GBA::RunBuffer(u8* buffer, int request_length)
     // Game Boy Advance has to have RUN to the point where it gave one. Waiting
     // for it here is the whole of the clock the socket version has to fake with
     // a time slice, and it is why this can be exact where that one is a guess.
-    m_sock_server.RunUpTo(m_timestamp_sent + static_cast<u64>(transfer_time));
+    // One due at or past this frame's end is asked for again after
+    // TransferInterval() cycles, in the next frame.
+    if (!m_sock_server.AwaitReply(m_timestamp_sent + static_cast<u64>(transfer_time)))
+      return 0;
 
     m_next_action = NextAction::ReceiveResponse;
     [[fallthrough]];

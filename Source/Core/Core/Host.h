@@ -64,7 +64,8 @@ public:
   virtual bool Connected() = 0;
 
   // A command and, for a write, its four bytes, landing at the GBA at
-  // landing_ticks.
+  // landing_ticks. A reply that landed before this transfer started, which the
+  // device gave up waiting for, is dropped.
   virtual void SendCommand(const u8* data, size_t len, u64 landing_ticks) = 0;
 
   // Runs the bus until a reply due at due_ticks would have landed. False when

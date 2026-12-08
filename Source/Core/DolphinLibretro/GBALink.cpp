@@ -19,11 +19,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 
 #include "Common/CommonTypes.h"
 #include "Common/Logging/Log.h"
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
+#include "Core/HW/SI/SI_Device.h"
 #include "Core/HW/SI/SI_DeviceGBA.h"
 #include "Core/Host.h"
 #include "Core/System.h"
@@ -50,6 +52,34 @@ constexpr u64 TICKS_PER_SECOND = 486000000;
 // wire (46.5 us) after its transfer starts.
 constexpr u64 PROMISE_AHEAD = 22599;
 
+// Message kinds, matching the driver at the other end byte for byte. Packed by
+// hand rather than shipped as a struct: the two ends are separate programs and
+// a shared layout would be an assumption nobody remembers having made.
+//
+// THESE ARE POSITIONS IN mGBA'S ENUM, NOT NAMES, and that enum lives in
+// another repository. It reads:
+//
+//     NL_MODE = 1, NL_XFER_START, NL_XFER_DATA, NL_LINES, NL_STATE_ACK,
+//     NL_JOY_CMD, NL_JOY_REPLY
+//
+// so the GameCube's two are 6 and 7. They were 5 and 6 until mGBA's
+// 0192b7b7f (2026-08-24) added NL_STATE_ACK in the MIDDLE of that list,
+// renumbering everything after it and leaving these two stale. Nothing
+// failed loudly: Dolphin went on sending a 5, mGBA read 5 as NL_STATE_ACK,
+// dropped it as not-a-JOY-command and never replied. Measured, the console
+// sent 2863 commands and received nothing across ninety seconds while the
+// handheld sat on the BIOS screen -- and the probe still said PASS.
+//
+// If a new kind is ever needed, APPEND it. Inserting one silently breaks
+// this file, and only this file, from a commit in a different repository.
+constexpr size_t MSG_SIZE = 12;
+constexpr u8 NL_JOY_CMD = 6;
+constexpr u8 NL_JOY_REPLY = 7;
+
+// Replies a port holds until the SI device reads them. One transfer is in
+// flight at a time, so more than a couple held is a fault.
+constexpr size_t MAX_HELD_REPLIES = 8;
+
 const retro_link_port_info s_port_info[NUM_PORTS] = {
     {0, JOYLINK_PROTOCOL, "Game Boy Advance cable", TICKS_PER_SECOND, 2, 0, 0},
     {1, JOYLINK_PROTOCOL, "Game Boy Advance cable", TICKS_PER_SECOND, 2, 0, 0},
@@ -59,7 +89,6 @@ const retro_link_port_info s_port_info[NUM_PORTS] = {
 const retro_link_port_info* const s_port_list[NUM_PORTS + 1] = {
     &s_port_info[0], &s_port_info[1], &s_port_info[2], &s_port_info[3], nullptr};
 
-std::array<retro_link_port_t*, NUM_PORTS> s_handles{};
 bool s_attached = false;
 
 // Taken at the attach, and kept until the unload.
@@ -83,6 +112,147 @@ u64 s_late_calls = 0;
 // Transfers whose reply was due past the frame end, asked again next frame.
 u64 s_waits_deferred = 0;
 
+// One controller port's lead, which the SI device borrows.
+class Port final : public GBALinkPort
+{
+public:
+  retro_link_port_t* Handle() const { return m_handle; }
+
+  void Attach(retro_link_port_t* handle)
+  {
+    m_handle = handle;
+    m_connected = false;
+    m_held_count = 0;
+  }
+
+  void Detach()
+  {
+    if (m_handle)
+      GetLinkInterface()->detach(m_handle);
+    Attach(nullptr);
+  }
+
+  // After every advance: the peers again when the bus has changed, then the
+  // replies that have landed, held with their landing ticks.
+  void Receive(u32 wake_flags)
+  {
+    const retro_link_interface* link = GetLinkInterface();
+    if (wake_flags & (RETRO_LINK_WAKE_TOPOLOGY | RETRO_LINK_WAKE_DETACHED))
+    {
+      unsigned count = 0;
+      m_connected = link->peers(m_handle, &count) >= 0 && count >= 2;
+    }
+
+    std::array<u8, MSG_SIZE> msg;
+    for (;;)
+    {
+      u64 landing = 0;
+      size_t len = msg.size();
+      if (!link->recv_msg(m_handle, &landing, nullptr, msg.data(), &len))
+      {
+        if (!len)
+          break;
+        // Too long for a JOY message, and it would block the queue.
+        link->recv_msg(m_handle, nullptr, nullptr, nullptr, &len);
+        continue;
+      }
+      if (len == MSG_SIZE && msg[0] == NL_JOY_REPLY)
+        Hold(landing, msg);
+    }
+  }
+
+  bool Connected() override { return m_connected; }
+
+  void SendCommand(const u8* data, size_t len, u64 landing_ticks) override
+  {
+    const auto cmd = static_cast<SerialInterface::EBufferCommands>(data[0]);
+    const u64 start = landing_ticks - SerialInterface::SIDevice_GetGBACommandTime(
+                                          Core::System::GetInstance().GetSystemTimers(), cmd);
+    size_t stale = 0;
+    while (stale < m_held_count && m_held[stale].landing < start)
+      stale++;
+    Drop(stale);
+
+    if (landing_ticks < s_promise)
+    {
+      ERROR_LOG_FMT(CORE, "GBA link: command stamp {} below the promise {}", landing_ticks,
+                    s_promise);
+    }
+
+    std::array<u8, MSG_SIZE> msg{};
+    msg[0] = NL_JOY_CMD;
+    msg[4] = data[0];
+    if (len > 1)
+      std::memcpy(&msg[5], &data[1], std::min<size_t>(len - 1, 4));
+    GetLinkInterface()->send_msg(m_handle, landing_ticks, RETRO_LINK_BROADCAST, msg.data(),
+                                 msg.size());
+  }
+
+  // A check, not a wait: the SI device asks once the transfer time has passed,
+  // and by then the link tick has run the bus to the due tick, or to within
+  // the CPU's overrun of it, which one advance covers.
+  bool AwaitReply(u64 due_ticks) override
+  {
+    if (due_ticks < s_frame_end && s_grant < due_ticks)
+      Advance(due_ticks);
+    if (due_ticks < s_frame_end && s_grant >= due_ticks)
+      return true;
+    ++s_waits_deferred;
+    return false;
+  }
+
+  int TakeReply(u8* data, u8 bytes, u64 due_ticks) override
+  {
+    if (!m_held_count || m_held[0].landing > due_ticks)
+      return 0;
+    const u8 got = std::min(bytes, m_held[0].len);
+    std::memcpy(data, m_held[0].data.data(), got);
+    Drop(1);
+    return got;
+  }
+
+  void DoState(PointerWrap&) override {}
+
+private:
+  struct Reply
+  {
+    u64 landing;
+    u8 len;
+    std::array<u8, 5> data;
+  };
+
+  // Replies come off the bus in landing order, so they are held in it.
+  void Hold(u64 landing, const std::array<u8, MSG_SIZE>& msg)
+  {
+    if (m_held_count == m_held.size())
+    {
+      ERROR_LOG_FMT(CORE, "GBA link: {} replies held already; one landing at {} is dropped",
+                    m_held.size(), landing);
+      return;
+    }
+    Reply& reply = m_held[m_held_count++];
+    reply.landing = landing;
+    reply.len = std::min<u8>(msg[4], static_cast<u8>(reply.data.size()));
+    std::memcpy(reply.data.data(), &msg[5], reply.len);
+  }
+
+  void Drop(size_t count)
+  {
+    if (!count)
+      return;
+    std::move(m_held.begin() + count, m_held.begin() + m_held_count, m_held.begin());
+    m_held_count -= count;
+  }
+
+  retro_link_port_t* m_handle = nullptr;
+  // Whether a GBA is on the other end of the cable.
+  bool m_connected = false;
+  std::array<Reply, MAX_HELD_REPLIES> m_held{};
+  size_t m_held_count = 0;
+};
+
+std::array<Port, NUM_PORTS> s_ports;
+
 // The one advance_multi: every attached port at the same local tick, promise
 // and request. Then every port is drained. Returns the lowest grant.
 u64 AdvanceAll(u64 local, u64 request, bool reports)
@@ -105,13 +275,14 @@ u64 AdvanceAll(u64 local, u64 request, bool reports)
 
   std::array<retro_link_wait, NUM_PORTS> waits{};
   std::array<retro_link_wait*, NUM_PORTS> list{};
+  std::array<Port*, NUM_PORTS> ports{};
   unsigned count = 0;
-  for (retro_link_port_t* handle : s_handles)
+  for (Port& port : s_ports)
   {
-    if (!handle)
+    if (!port.Handle())
       continue;
     retro_link_wait& wait = waits[count];
-    wait.handle = handle;
+    wait.handle = port.Handle();
     wait.local_tick = local;
     wait.safe_tick = safe;
     wait.request_tick = request;
@@ -119,6 +290,7 @@ u64 AdvanceAll(u64 local, u64 request, bool reports)
     wait.wake_flags = reports ? RETRO_LINK_WAKE_MESSAGE | RETRO_LINK_WAKE_TOPOLOGY |
                                     RETRO_LINK_WAKE_DETACHED :
                                 RETRO_LINK_WAKE_NONE;
+    ports[count] = &port;
     list[count++] = &wait;
   }
   link->advance_multi(list.data(), count);
@@ -130,13 +302,8 @@ u64 AdvanceAll(u64 local, u64 request, bool reports)
   for (unsigned i = 0; i < count; i++)
     s_grant = std::min(s_grant, waits[i].grant);
 
-  // No serial device reads a reply yet, so what has landed is dropped.
   for (unsigned i = 0; i < count; i++)
-  {
-    while (link->recv_msg(waits[i].handle, nullptr, nullptr, nullptr, nullptr))
-    {
-    }
-  }
+    ports[i]->Receive(waits[i].wake_flags);
   return s_grant;
 }
 
@@ -180,7 +347,7 @@ void AttachPorts()
 {
   const retro_link_interface* link = GetLinkInterface();
   Core::System& system = Core::System::GetInstance();
-  if (!link || system.IsWii())
+  if (!link || system.IsWii() || system.IsTriforce())
     return;
   if (system.IsDualCoreMode())
   {
@@ -190,8 +357,8 @@ void AttachPorts()
 
   for (unsigned port = 0; port < NUM_PORTS; port++)
   {
-    s_handles[port] = link->attach(port, JOYLINK_PROTOCOL, TICKS_PER_SECOND);
-    if (s_handles[port])
+    s_ports[port].Attach(link->attach(port, JOYLINK_PROTOCOL, TICKS_PER_SECOND));
+    if (s_ports[port].Handle())
       s_attached = true;
   }
   if (!s_attached)
@@ -220,13 +387,8 @@ void DetachPorts()
                   "GBA link: late_calls {} fields_off_span {} waits_deferred {}", s_late_calls,
                   fields_off_span, s_waits_deferred);
 
-  const retro_link_interface* link = GetLinkInterface();
-  for (retro_link_port_t*& handle : s_handles)
-  {
-    if (handle)
-      link->detach(handle);
-    handle = nullptr;
-  }
+  for (Port& port : s_ports)
+    port.Detach();
   Core::SetFrameEndByTime(0);
 
   s_attached = false;
@@ -298,9 +460,12 @@ u64 Advance(u64 target)
 }
 }  // namespace Libretro::GBALink
 
-GBALinkPort* Host_GetGBALinkPort(int)
+GBALinkPort* Host_GetGBALinkPort(int device_number)
 {
-  return nullptr;
+  if (device_number < 0 || device_number >= static_cast<int>(Libretro::GBALink::NUM_PORTS))
+    return nullptr;
+  auto& port = Libretro::GBALink::s_ports[device_number];
+  return port.Handle() ? &port : nullptr;
 }
 
 void Host_GBALinkEvent(Core::System& system, GBALinkEvent event, s64)

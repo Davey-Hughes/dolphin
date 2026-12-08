@@ -137,6 +137,16 @@ int SIDevice_GetGBATransferTime(const SystemTimers::SystemTimersManager& timers,
   return static_cast<int>(cycles);
 }
 
+int SIDevice_GetGBACommandTime(const SystemTimers::SystemTimersManager& timers, EBufferCommands cmd)
+{
+  const u64 gc_bytes_transferred = cmd == EBufferCommands::CMD_WRITE_GBA ? 5 : 1;
+
+  const u32 ticks_per_second = timers.GetTicksPerSecond();
+  const u64 cycles = (gc_bytes_transferred * 8 * ticks_per_second / GC_BITS_PER_SECOND) +
+                     (GC_STOP_BIT_NS * ticks_per_second / 1000000000LL);
+  return static_cast<int>(cycles);
+}
+
 // Check if a device class is inheriting from CSIDevice_GCController
 // The goal of this function is to avoid special casing a long list of
 // device types when there is no "real" input device, e.g. when playing
