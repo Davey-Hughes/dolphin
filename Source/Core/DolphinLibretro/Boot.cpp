@@ -27,6 +27,7 @@
 #include "Core/PowerPC/PowerPC.h"
 #include "Core/System.h"
 #include "DolphinLibretro/Audio.h"
+#include "DolphinLibretro/GBALink.h"
 #include "DolphinLibretro/Input.h"
 #include "DolphinLibretro/Log.h"
 #include "DolphinLibretro/Common/VFile.h"
@@ -768,6 +769,7 @@ bool retro_load_game(const struct retro_game_info* game)
     return false;
   }
 
+  Libretro::GBALink::AttachPorts();
   Libretro::Input::InitStage2();
 
   const bool importCheats = Libretro::GetOption<bool>(retroarch_core::CHEATS_IMPORT, true);
@@ -824,6 +826,8 @@ bool retro_load_game_special(unsigned game_type, const struct retro_game_info* i
 void retro_unload_game(void)
 {
   auto& system = Core::System::GetInstance();
+
+  Libretro::GBALink::DetachPorts();
 
   if (Core::IsRunning(system))
   {

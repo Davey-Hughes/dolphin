@@ -527,7 +527,12 @@ void retro_run(void)
   }
   else
   {
+    const bool linked = Libretro::GBALink::Attached();
+    if (linked)
+      Libretro::GBALink::FrameStart(system);
     system.GetCPU().RunSingleFrame();
+    if (linked)
+      Libretro::GBALink::FrameEnd(system);
   }
 
   RETRO_PERFORMANCE_STOP(dolphin_main_func);

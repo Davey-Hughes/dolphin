@@ -31,6 +31,9 @@ std::mutex s_cs_gba;
 std::mutex s_cs_gba_clk;
 int s_num_connected;
 Common::Flag s_server_running;
+
+CoreTiming::EventType* s_event_link_tick = nullptr;
+CoreTiming::EventType* s_event_link_frame_end = nullptr;
 }  // namespace
 
 constexpr auto SEND_MAX_SIZE = 5, RECV_MAX_SIZE = 5;
@@ -110,16 +113,9 @@ static std::unique_ptr<sf::TcpSocket> GetNextClock()
 
 GBASockServer::GBASockServer(int device_number) : m_device_number(device_number)
 {
-  // The bus is asked for on first use, not here.
-  //
-  // A serial device is constructed while the machine is still being built, and
-  // the frontend needs this GameCube's tick rate to join a bus with -- which the
-  // system timers do not have yet at that moment. Asking too early got a rate of
-  // zero at best and took the process down at worst.
-  //
-  // The connection waiter is still started here, because it has to be listening
-  // before an mGBA dials in, and it costs one idle thread on a machine that
-  // turns out to have a bus after all.
+  // The connection waiter is started even where a bus carries this port,
+  // because it has to be listening before an mGBA dials in, and it costs one
+  // idle thread on a machine that turns out to have a bus after all.
   if (!s_connection_thread.joinable())
     s_connection_thread = std::thread(GBAConnectionWaiter);
 
@@ -156,7 +152,7 @@ void GBASockServer::ClockSync(Core::System& system)
   // they are both on, and converts between a GameCube's tick rate and a GBA's
   // itself. Letting the other machine catch up is all that is left, and that is
   // what RunUpTo does, in the SI device where the wait belongs.
-  if (Transport())
+  if (LinkPort())
   {
     m_last_time_slice = system.GetCoreTiming().GetTicks();
     return;
@@ -199,8 +195,8 @@ void GBASockServer::ClockSync(Core::System& system)
 
 bool GBASockServer::Connect()
 {
-  if (Transport())
-    return m_transport->Connected();
+  if (GBALinkPort* port = LinkPort())
+    return port->Connected();
 
   if (!IsConnected())
   {
@@ -213,21 +209,16 @@ bool GBASockServer::Connect()
 
 bool GBASockServer::IsConnected()
 {
-  if (Transport())
-    return m_transport->Connected();
+  if (GBALinkPort* port = LinkPort())
+    return port->Connected();
   return static_cast<bool>(m_client);
 }
 
-// The frontend's bus, asked for once and then remembered either way. Null means
-// there is none and the sockets stand.
-GBALinkTransport* GBASockServer::Transport()
+// The frontend's bus on this port. Null means there is none and the sockets
+// stand.
+GBALinkPort* GBASockServer::LinkPort() const
 {
-  if (!m_transport_tried)
-  {
-    m_transport_tried = true;
-    m_transport = Host_CreateGBALinkTransport(m_device_number);
-  }
-  return m_transport.get();
+  return Host_GetGBALinkPort(m_device_number);
 }
 
 void GBASockServer::Send(const u8* si_buffer)
@@ -243,9 +234,9 @@ void GBASockServer::Send(const u8* si_buffer)
   // Only a write carries its four bytes; everything else is the command alone.
   const size_t len = (cmd == EBufferCommands::CMD_WRITE_GBA) ? send_data.size() : 1;
 
-  if (Transport())
+  if (GBALinkPort* port = LinkPort())
   {
-    m_transport->Send(send_data.data(), len, m_last_time_slice);
+    port->SendCommand(send_data.data(), len, m_last_time_slice);
     return;
   }
 
@@ -257,8 +248,8 @@ void GBASockServer::Send(const u8* si_buffer)
 
 int GBASockServer::Receive(u8* si_buffer, u8 bytes)
 {
-  if (Transport())
-    return m_transport->Receive(si_buffer, bytes);
+  if (GBALinkPort* port = LinkPort())
+    return port->TakeReply(si_buffer, bytes, m_reply_due);
 
   if (!m_client)
     return 0;
@@ -293,15 +284,18 @@ int GBASockServer::Receive(u8* si_buffer, u8 bytes)
 
 void GBASockServer::RunUpTo(u64 ticks)
 {
-  if (Transport())
-    m_transport->RunUpTo(ticks);
+  if (GBALinkPort* port = LinkPort())
+  {
+    m_reply_due = ticks;
+    port->AwaitReply(ticks);
+  }
 }
 
 void GBASockServer::Flush()
 {
   // Nothing to flush on a bus: it delivers what was sent, in order, and there
   // are no replies left over from a poll that timed out.
-  if (Transport())
+  if (LinkPort())
     return;
 
   if (!m_client)
@@ -320,6 +314,31 @@ void GBASockServer::Flush()
 CSIDevice_GBA::CSIDevice_GBA(Core::System& system, SIDevices device, int device_number)
     : ISIDevice(system, device, device_number), m_sock_server(device_number)
 {
+}
+
+void CSIDevice_GBA::Init(CoreTiming::CoreTimingManager& core_timing)
+{
+  s_event_link_tick = core_timing.RegisterEvent(
+      "GBALinkTick", [](Core::System& system, u64, s64 cycles_late) {
+        Host_GBALinkEvent(system, GBALinkEvent::Tick, cycles_late);
+      });
+  s_event_link_frame_end = core_timing.RegisterEvent(
+      "GBALinkFrameEnd", [](Core::System& system, u64, s64 cycles_late) {
+        Host_GBALinkEvent(system, GBALinkEvent::FrameEnd, cycles_late);
+      });
+}
+
+void CSIDevice_GBA::ScheduleLinkEvent(Core::System& system, GBALinkEvent event, s64 cycles)
+{
+  system.GetCoreTiming().ScheduleEvent(
+      cycles, event == GBALinkEvent::Tick ? s_event_link_tick : s_event_link_frame_end);
+}
+
+void CSIDevice_GBA::RemoveLinkEvents(Core::System& system)
+{
+  auto& core_timing = system.GetCoreTiming();
+  core_timing.RemoveEvent(s_event_link_tick);
+  core_timing.RemoveEvent(s_event_link_frame_end);
 }
 
 int CSIDevice_GBA::RunBuffer(u8* buffer, int request_length)

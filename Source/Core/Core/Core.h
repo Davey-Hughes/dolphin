@@ -29,7 +29,7 @@ class System;
 bool GetIsThrottlerTempDisabled();
 void SetIsThrottlerTempDisabled(bool disable);
 
-void Callback_NewField(Core::System& system);
+void Callback_NewField(Core::System& system, u64 ticks);
 
 enum class State
 {
@@ -202,6 +202,12 @@ void UpdateTitle(Core::System& system);
   extern std::thread s_emu_thread;
   extern bool s_frame_step;
   extern std::atomic<bool> s_stop_frame_step;
+
+  // With span_ticks not 0 a frame step ends by emulated time, at EndFrameByTime,
+  // and not on a VI field; fields whose interval is not span_ticks are counted.
+  void SetFrameEndByTime(u64 span_ticks);
+  void EndFrameByTime(Core::System& system);
+  u64 FieldsOffSpan();
 #endif
 
 }  // namespace Core

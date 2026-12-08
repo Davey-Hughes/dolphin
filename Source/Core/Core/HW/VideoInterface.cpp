@@ -942,7 +942,7 @@ void VideoInterfaceManager::Update(u64 ticks)
   // dealing with SI polls, but after potentially sending a swap request to the GPU thread
 
   if (is_at_field_boundary)
-    Core::Callback_NewField(m_system);
+    Core::Callback_NewField(m_system, ticks);
 
   auto& core_timing = m_system.GetCoreTiming();
 

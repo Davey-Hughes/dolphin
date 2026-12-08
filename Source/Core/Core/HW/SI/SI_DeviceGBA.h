@@ -15,7 +15,13 @@
 
 // Declared in Core/Host.h, at global scope with the other Host_ hooks: it is a
 // thing a FRONTEND provides, not a part of the serial interface.
-class GBALinkTransport;
+class GBALinkPort;
+enum class GBALinkEvent;
+
+namespace CoreTiming
+{
+class CoreTimingManager;
+}  // namespace CoreTiming
 
 namespace SerialInterface
 {
@@ -39,17 +45,13 @@ public:
 
 private:
   void Disconnect();
-  GBALinkTransport* Transport();
+  GBALinkPort* LinkPort() const;
 
   std::unique_ptr<sf::TcpSocket> m_client;
   std::unique_ptr<sf::TcpSocket> m_clock_sync;
 
-  // A bus the frontend hosts, when there is one. Where this exists the sockets
-  // are never opened at all: it is the same conversation over something that
-  // already knows what time it is on both ends.
-  std::unique_ptr<GBALinkTransport> m_transport;
-  bool m_transport_tried = false;
   int m_device_number = 0;
+  u64 m_reply_due = 0;
 
   u64 m_last_time_slice = 0;
   bool m_booted = false;
@@ -59,6 +61,12 @@ class CSIDevice_GBA final : public ISIDevice
 {
 public:
   CSIDevice_GBA(Core::System& system, SIDevices device, int device_number);
+
+  // The link bus's CoreTiming events, registered whether or not a bus is there,
+  // so that a state naming them always loads.
+  static void Init(CoreTiming::CoreTimingManager& core_timing);
+  static void ScheduleLinkEvent(Core::System& system, GBALinkEvent event, s64 cycles);
+  static void RemoveLinkEvents(Core::System& system);
 
   int RunBuffer(u8* buffer, int request_length) override;
   int TransferInterval() override;

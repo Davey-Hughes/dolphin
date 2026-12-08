@@ -115,6 +115,12 @@ bool s_frame_step = false;
 static
 #endif
 std::atomic<bool> s_stop_frame_step;
+#ifdef __LIBRETRO__
+static u64 s_frame_end_span = 0;
+static bool s_field_known = false;
+static u64 s_field_ticks = 0;
+static u64 s_fields_off_span = 0;
+#endif
 
 // Threads other than the CPU thread must hold this when taking on the role of the CPU thread.
 // The CPU thread is not required to hold this when doing normal work, but must hold it if writing
@@ -979,9 +985,20 @@ void Callback_FramePresented(const PresentInfo& present_info)
 }
 
 // Called from VideoInterface::Update (CPU thread) at emulated field boundaries
-void Callback_NewField(Core::System& system)
+void Callback_NewField(Core::System& system, u64 ticks)
 {
+#ifdef __LIBRETRO__
+  if (s_frame_end_span)
+  {
+    if (s_field_known && ticks - s_field_ticks != s_frame_end_span)
+      ++s_fields_off_span;
+    s_field_known = true;
+    s_field_ticks = ticks;
+  }
+  else if (s_frame_step)
+#else
   if (s_frame_step)
+#endif
   {
 #ifndef __LIBRETRO__
     // To ensure that s_stop_frame_step is up to date, wait for the GPU thread queue to empty,
@@ -1175,6 +1192,27 @@ CPUThreadGuard::~CPUThreadGuard()
 }
 
 #ifdef __LIBRETRO__
+void SetFrameEndByTime(u64 span_ticks)
+{
+  if (span_ticks == s_frame_end_span)
+    return;
+  s_frame_end_span = span_ticks;
+  s_field_known = false;
+  s_fields_off_span = 0;
+}
+
+void EndFrameByTime(Core::System& system)
+{
+  s_frame_step = false;
+  system.GetCPU().Break();
+  NotifyStateChanged(Core::GetState(system));
+}
+
+u64 FieldsOffSpan()
+{
+  return s_fields_off_span;
+}
+
 void SingleCorePostRunShutdown()
 {
 #ifdef USE_MEMORYWATCHER

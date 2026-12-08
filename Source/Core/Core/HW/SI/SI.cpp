@@ -261,6 +261,7 @@ void SerialInterfaceManager::RemoveEvent(int device_number)
 void SerialInterfaceManager::Init()
 {
   RegisterEvents();
+  CSIDevice_GBA::Init(m_system.GetCoreTiming());
 
   for (int i = 0; i < MAX_SI_CHANNELS; i++)
   {
