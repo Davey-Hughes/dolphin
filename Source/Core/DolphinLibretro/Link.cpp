@@ -14,40 +14,37 @@ namespace Libretro
 {
 namespace
 {
+retro_link_interface s_stored{};
 const retro_link_interface* g_link = nullptr;
-bool g_link_probed = false;
 }  // namespace
 
-const retro_link_interface* GetLinkInterface()
+void ProbeLinkInterface(const retro_link_port_info* const* ports)
 {
-  if (g_link_probed)
-    return g_link;
-  g_link_probed = true;
-
+  g_link = nullptr;
   if (!environ_cb)
-    return nullptr;
+    return;
 
   // The frontend FILLS THE STRUCT, it does not hand back a pointer to one. The
   // address of a pointer variable is the wrong thing to pass and does not fail
-  // politely: six function pointers land on eight bytes of stack and the process
+  // politely: the function pointers land on eight bytes of stack and the process
   // dies somewhere else entirely.
-  //
-  // Experimental number first, then the plain one, so a core built today keeps
-  // working against a frontend that later adopts the unflagged value.
-  static retro_link_interface stored{};
   retro_link_interface probe{};
-  if (environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &probe) ||
-      environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE_FINAL, &probe))
+  probe.interface_version = RETRO_LINK_INTERFACE_VERSION;
+  probe.ports = ports;
+  probe.flags = 0;
+  if (environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &probe) && probe.attach && probe.detach &&
+      probe.peers && probe.send_msg && probe.recv_msg && probe.advance_multi)
   {
-    if (probe.attach && probe.detach && probe.peers && probe.send && probe.recv && probe.advance)
-    {
-      stored = probe;
-      g_link = &stored;
-    }
+    s_stored = probe;
+    g_link = &s_stored;
   }
 
   if (g_link)
     INFO_LOG_FMT(CORE, "Link: the frontend hosts a link bus");
+}
+
+const retro_link_interface* GetLinkInterface()
+{
   return g_link;
 }
 }  // namespace Libretro

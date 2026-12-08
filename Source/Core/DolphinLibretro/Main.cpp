@@ -37,6 +37,7 @@
 #include "Core/State.h"
 #include "Core/System.h"
 #include "DolphinLibretro/Audio.h"
+#include "DolphinLibretro/GBALink.h"
 #include "DolphinLibretro/Input.h"
 #include "DolphinLibretro/Common/Options.h"
 #include "DolphinLibretro/Video.h"
@@ -133,6 +134,8 @@ void retro_init(void)
 
   Libretro::environ_cb(RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION,
     &Libretro::msg_interface_version);
+
+  Libretro::GBALink::Probe();
 }
 
 void retro_deinit(void)
