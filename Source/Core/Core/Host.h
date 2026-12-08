@@ -78,6 +78,7 @@ public:
   // The reply that landed by due_ticks: its length, or 0 when none has.
   virtual int TakeReply(u8* data, u8 bytes, u64 due_ticks) = 0;
 
+  // The held replies, through SerialInterface::DoGBALinkReplies.
   virtual void DoState(PointerWrap& p) = 0;
 };
 

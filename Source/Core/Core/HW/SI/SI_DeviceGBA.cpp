@@ -3,6 +3,7 @@
 
 #include "Core/HW/SI/SI_DeviceGBA.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <memory>
@@ -442,23 +443,34 @@ void CSIDevice_GBA::SendCommand(u32 command, u8 poll)
 {
 }
 
-// A transfer in progress, and on a bus the port's part of it. A state taken
-// with a bus does not load without one, nor the reverse.
+void DoGBALinkReplies(PointerWrap& p, size_t& count, GBALinkReplies& replies)
+{
+  u32 held = static_cast<u32>(count);
+  p.Do(held);
+  count = std::min<size_t>(held, replies.size());
+  for (GBALinkReply& reply : replies)
+  {
+    p.Do(reply.landing);
+    p.Do(reply.len);
+    p.Do(reply.data);
+  }
+}
+
+// A transfer in progress, and the replies the port holds. With no port the
+// slots are kept empty, and replies a bus held are dropped on a load.
 void CSIDevice_GBA::DoState(PointerWrap& p)
 {
   p.Do(m_next_action);
   p.Do(m_last_cmd);
   p.Do(m_timestamp_sent);
 
-  GBALinkPort* port = Host_GetGBALinkPort(m_device_number);
-  bool on_bus = port != nullptr;
-  p.Do(on_bus);
-  if (on_bus != (port != nullptr))
+  if (GBALinkPort* port = Host_GetGBALinkPort(m_device_number))
   {
-    p.SetMeasureMode();
+    port->DoState(p);
     return;
   }
-  if (port)
-    port->DoState(p);
+  size_t count = 0;
+  GBALinkReplies replies{};
+  DoGBALinkReplies(p, count, replies);
 }
 }  // namespace SerialInterface

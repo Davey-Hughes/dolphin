@@ -77,10 +77,6 @@ constexpr size_t MSG_SIZE = 12;
 constexpr u8 NL_JOY_CMD = 6;
 constexpr u8 NL_JOY_REPLY = 7;
 
-// Replies a port holds until the SI device reads them. One transfer is in
-// flight at a time, so more than a couple held is a fault.
-constexpr size_t MAX_HELD_REPLIES = 8;
-
 const retro_link_port_info s_port_info[NUM_PORTS] = {
     {0, JOYLINK_PROTOCOL, "Game Boy Advance cable", TICKS_PER_SECOND, 2, 0, 0},
     {1, JOYLINK_PROTOCOL, "Game Boy Advance cable", TICKS_PER_SECOND, 2, 0, 0},
@@ -227,28 +223,13 @@ public:
   }
 
   // The replies held, which landed before the frame edge the state is taken
-  // at. Every slot is kept, so the state's size does not change.
+  // at.
   void DoState(PointerWrap& p) override
   {
-    u32 count = static_cast<u32>(m_held_count);
-    p.Do(count);
-    m_held_count = std::min<size_t>(count, m_held.size());
-    for (Reply& reply : m_held)
-    {
-      p.Do(reply.landing);
-      p.Do(reply.len);
-      p.Do(reply.data);
-    }
+    SerialInterface::DoGBALinkReplies(p, m_held_count, m_held);
   }
 
 private:
-  struct Reply
-  {
-    u64 landing;
-    u8 len;
-    std::array<u8, 5> data;
-  };
-
   // Replies come off the bus in landing order, so they are held in it.
   void Hold(u64 landing, const std::array<u8, MSG_SIZE>& msg)
   {
@@ -258,7 +239,7 @@ private:
                     m_held.size(), landing);
       return;
     }
-    Reply& reply = m_held[m_held_count++];
+    SerialInterface::GBALinkReply& reply = m_held[m_held_count++];
     reply.landing = landing;
     reply.len = std::min<u8>(msg[4], static_cast<u8>(reply.data.size()));
     std::memcpy(reply.data.data(), &msg[5], reply.len);
@@ -275,7 +256,7 @@ private:
   retro_link_port_t* m_handle = nullptr;
   // Whether a GBA is on the other end of the cable.
   bool m_connected = false;
-  std::array<Reply, MAX_HELD_REPLIES> m_held{};
+  SerialInterface::GBALinkReplies m_held{};
   size_t m_held_count = 0;
 };
 
