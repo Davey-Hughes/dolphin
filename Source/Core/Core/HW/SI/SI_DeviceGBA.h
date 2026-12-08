@@ -37,8 +37,9 @@ public:
   bool IsConnected();
   void ClockSync(Core::System& system);
   // On a frontend-hosted bus, whether the reply due at due_ticks of this
-  // GameCube's clock can be read now, the bus run up to it if need be. False
-  // when it cannot be before this frame ends. Always true on sockets.
+  // GameCube's clock can be read now, after at most one advance of the bus
+  // towards it. False when due_ticks is at or past this frame's end, or that
+  // advance did not reach it. Always true on sockets.
   bool AwaitReply(u64 due_ticks);
   // On a bus the command reaches the GBA at landing_ticks. Sockets have no
   // clock to send it on.
