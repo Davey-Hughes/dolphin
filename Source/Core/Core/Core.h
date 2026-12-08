@@ -204,7 +204,8 @@ void UpdateTitle(Core::System& system);
   extern std::atomic<bool> s_stop_frame_step;
 
   // With span_ticks not 0 a frame step ends by emulated time, at EndFrameByTime,
-  // and not on a VI field; fields whose interval is not span_ticks are counted.
+  // and not on a VI field. From the first field whose interval is span_ticks
+  // on, fields of another interval are counted.
   void SetFrameEndByTime(u64 span_ticks);
   void EndFrameByTime(Core::System& system);
   u64 FieldsOffSpan();

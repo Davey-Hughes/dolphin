@@ -118,6 +118,7 @@ std::atomic<bool> s_stop_frame_step;
 #ifdef __LIBRETRO__
 static u64 s_frame_end_span = 0;
 static bool s_field_known = false;
+static bool s_field_on_span = false;
 static u64 s_field_ticks = 0;
 static u64 s_fields_off_span = 0;
 #endif
@@ -990,8 +991,15 @@ void Callback_NewField(Core::System& system, u64 ticks)
 #ifdef __LIBRETRO__
   if (s_frame_end_span)
   {
-    if (s_field_known && ticks - s_field_ticks != s_frame_end_span)
-      ++s_fields_off_span;
+    // Counted from the first field of the span on: the boot video defaults
+    // run fields of another length until the game sets its mode.
+    if (s_field_known)
+    {
+      if (ticks - s_field_ticks == s_frame_end_span)
+        s_field_on_span = true;
+      else if (s_field_on_span)
+        ++s_fields_off_span;
+    }
     s_field_known = true;
     s_field_ticks = ticks;
   }
@@ -1198,6 +1206,7 @@ void SetFrameEndByTime(u64 span_ticks)
     return;
   s_frame_end_span = span_ticks;
   s_field_known = false;
+  s_field_on_span = false;
   s_fields_off_span = 0;
 }
 
