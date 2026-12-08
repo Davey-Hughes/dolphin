@@ -321,10 +321,14 @@ bool Host_UpdateDiscordPresenceRaw(const std::string& details, const std::string
 #endif
 }
 
-std::unique_ptr<GBALinkTransport> Host_CreateGBALinkTransport(int)
+GBALinkPort* Host_GetGBALinkPort(int)
 {
   // No frontend-hosted bus here; the socket path stands.
   return nullptr;
+}
+
+void Host_GBALinkEvent(Core::System&, GBALinkEvent, s64)
+{
 }
 
 #ifndef HAS_LIBMGBA

@@ -3,8 +3,32 @@
 
 #pragma once
 
+#include "Common/CommonTypes.h"
+
+namespace Core
+{
+class System;
+}  // namespace Core
+
+// A GameCube's four controller ports as gba-joy ports on the frontend's link
+// bus. While they are attached, each retro_run covers a fixed span of emulated
+// time and ends at its frame-end tick, not on a VI field.
 namespace Libretro::GBALink
 {
-// Gives the frontend the four controller ports' gba-joy entries. retro_init.
+// Gives the frontend the four ports' entries. retro_init.
 void Probe();
+// retro_load_game: attaches the four ports for a GameCube disc in single core.
+void AttachPorts();
+// retro_unload_game, before the core shuts down. Logs the counters.
+void DetachPorts();
+bool Attached();
+
+// retro_run, around RunSingleFrame: the frame-start advance and the booking of
+// the frame-end and link tick events, then the frame-end publish.
+void FrameStart(Core::System& system);
+void FrameEnd(Core::System& system);
+
+// Publishes where the GameCube stands and asks to run on to target, never past
+// the promise or the frame end. Receives what landed. Returns the lowest grant.
+u64 Advance(u64 target);
 }  // namespace Libretro::GBALink

@@ -93,10 +93,14 @@ void Host_TitleChanged()
 {
 }
 
-std::unique_ptr<GBALinkTransport> Host_CreateGBALinkTransport(int)
+GBALinkPort* Host_GetGBALinkPort(int)
 {
   // No frontend-hosted bus here; the socket path stands.
   return nullptr;
+}
+
+void Host_GBALinkEvent(Core::System&, GBALinkEvent, s64)
+{
 }
 
 std::unique_ptr<GBAHostInterface> Host_CreateGBAHost(std::weak_ptr<HW::GBA::Core> core)
