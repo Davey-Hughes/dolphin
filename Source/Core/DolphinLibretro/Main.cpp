@@ -557,6 +557,7 @@ size_t retro_serialize_size(void)
   Core::RunOnCPUThread(Core::System::GetInstance(), [&] {
     PointerWrap p((u8**)&size, sizeof(size_t), PointerWrap::Mode::Measure);
     State::DoState(Core::System::GetInstance(), p);
+    Libretro::GBALink::DoState(p);
     }, true);  // wait = true
 
   if (system.IsDualCoreMode())
@@ -583,6 +584,7 @@ bool retro_serialize(void* data, size_t size)
   Core::RunOnCPUThread(Core::System::GetInstance(), [&] {
     PointerWrap p((u8**)&data, size, PointerWrap::Mode::Write);
     State::DoState(Core::System::GetInstance(), p);
+    Libretro::GBALink::DoState(p);
   }, true);
 
   if (!was_cpu)
@@ -612,6 +614,7 @@ bool retro_unserialize(const void* data, size_t size)
   Core::RunOnCPUThread(Core::System::GetInstance(), [&] {
     PointerWrap p((u8**)&data, size, PointerWrap::Mode::Read);
     State::DoState(Core::System::GetInstance(), p);
+    Libretro::GBALink::DoState(p);
   }, true);
 
   if (!was_cpu)

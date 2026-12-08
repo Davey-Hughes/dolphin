@@ -3,6 +3,7 @@
 
 #include "Core/HW/SI/SI_DeviceGBA.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <memory>
@@ -10,6 +11,7 @@
 #include <queue>
 #include <thread>
 
+#include "Common/ChunkFile.h"
 #include "Common/CommonTypes.h"
 #include "Common/Flag.h"
 #include "Common/Logging/Log.h"
@@ -439,5 +441,36 @@ DataResponse CSIDevice_GBA::GetData(u32& hi, u32& low)
 
 void CSIDevice_GBA::SendCommand(u32 command, u8 poll)
 {
+}
+
+void DoGBALinkReplies(PointerWrap& p, size_t& count, GBALinkReplies& replies)
+{
+  u32 held = static_cast<u32>(count);
+  p.Do(held);
+  count = std::min<size_t>(held, replies.size());
+  for (GBALinkReply& reply : replies)
+  {
+    p.Do(reply.landing);
+    p.Do(reply.len);
+    p.Do(reply.data);
+  }
+}
+
+// A transfer in progress, and the replies the port holds. With no port the
+// slots are kept empty, and replies a bus held are dropped on a load.
+void CSIDevice_GBA::DoState(PointerWrap& p)
+{
+  p.Do(m_next_action);
+  p.Do(m_last_cmd);
+  p.Do(m_timestamp_sent);
+
+  if (GBALinkPort* port = Host_GetGBALinkPort(m_device_number))
+  {
+    port->DoState(p);
+    return;
+  }
+  size_t count = 0;
+  GBALinkReplies replies{};
+  DoGBALinkReplies(p, count, replies);
 }
 }  // namespace SerialInterface

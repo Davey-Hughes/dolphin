@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "Common/ChunkFile.h"
 #include "Common/CommonTypes.h"
 #include "Common/Logging/Log.h"
 #include "Core/Core.h"
@@ -76,10 +77,6 @@ constexpr size_t MSG_SIZE = 12;
 constexpr u8 NL_JOY_CMD = 6;
 constexpr u8 NL_JOY_REPLY = 7;
 
-// Replies a port holds until the SI device reads them. One transfer is in
-// flight at a time, so more than a couple held is a fault.
-constexpr size_t MAX_HELD_REPLIES = 8;
-
 const retro_link_port_info s_port_info[NUM_PORTS] = {
     {0, JOYLINK_PROTOCOL, "Game Boy Advance cable", TICKS_PER_SECOND, 2, 0, 0},
     {1, JOYLINK_PROTOCOL, "Game Boy Advance cable", TICKS_PER_SECOND, 2, 0, 0},
@@ -93,8 +90,8 @@ bool s_attached = false;
 
 // Taken at the attach, and kept until the unload.
 u64 s_span = 0;
-// Where the current retro_run started; not known after an attach or a
-// retro_run that stopped short of its frame end.
+// Where the current retro_run started, kept in a save state; not known after
+// an attach or a retro_run that stopped short of its frame end.
 bool s_edge_known = false;
 u64 s_edge = 0;
 u64 s_frame_end = 0;
@@ -135,16 +132,19 @@ public:
     Attach(nullptr);
   }
 
+  void ReadPeers()
+  {
+    unsigned count = 0;
+    m_connected = GetLinkInterface()->peers(m_handle, &count) >= 0 && count >= 2;
+  }
+
   // After every advance: the peers again when the bus has changed, then the
   // replies that have landed, held with their landing ticks.
   void Receive(u32 wake_flags)
   {
     const retro_link_interface* link = GetLinkInterface();
     if (wake_flags & (RETRO_LINK_WAKE_TOPOLOGY | RETRO_LINK_WAKE_DETACHED))
-    {
-      unsigned count = 0;
-      m_connected = link->peers(m_handle, &count) >= 0 && count >= 2;
-    }
+      ReadPeers();
 
     std::array<u8, MSG_SIZE> msg;
     for (;;)
@@ -222,16 +222,14 @@ public:
     return got;
   }
 
-  void DoState(PointerWrap&) override {}
+  // The replies held, which landed before the frame edge the state is taken
+  // at.
+  void DoState(PointerWrap& p) override
+  {
+    SerialInterface::DoGBALinkReplies(p, m_held_count, m_held);
+  }
 
 private:
-  struct Reply
-  {
-    u64 landing;
-    u8 len;
-    std::array<u8, 5> data;
-  };
-
   // Replies come off the bus in landing order, so they are held in it.
   void Hold(u64 landing, const std::array<u8, MSG_SIZE>& msg)
   {
@@ -241,7 +239,7 @@ private:
                     m_held.size(), landing);
       return;
     }
-    Reply& reply = m_held[m_held_count++];
+    SerialInterface::GBALinkReply& reply = m_held[m_held_count++];
     reply.landing = landing;
     reply.len = std::min<u8>(msg[4], static_cast<u8>(reply.data.size()));
     std::memcpy(reply.data.data(), &msg[5], reply.len);
@@ -258,7 +256,7 @@ private:
   retro_link_port_t* m_handle = nullptr;
   // Whether a GBA is on the other end of the cable.
   bool m_connected = false;
-  std::array<Reply, MAX_HELD_REPLIES> m_held{};
+  SerialInterface::GBALinkReplies m_held{};
   size_t m_held_count = 0;
 };
 
@@ -417,6 +415,34 @@ void DetachPorts()
 bool Attached()
 {
   return s_attached;
+}
+
+void DoState(PointerWrap& p)
+{
+  // The CPU stops past the frame-end tick, so the clock at an edge is not the
+  // edge, which the bus has paired with an instant of its timeline.
+  bool edge_known = s_edge_known;
+  u64 edge = s_edge;
+  p.Do(edge_known);
+  p.Do(edge);
+  if (!p.IsReadMode() || !s_attached)
+    return;
+  s_edge_known = edge_known;
+  s_edge = edge;
+
+  // Nothing published before the load bounds the next advance. A state is
+  // taken at a frame edge, where no link event is booked.
+  s_published = false;
+  s_local = 0;
+  s_promise = 0;
+  s_grant = RETRO_LINK_UNBOUNDED;
+
+  // The bus loaded with the state reports no change of membership.
+  for (Port& port : s_ports)
+  {
+    if (port.Handle())
+      port.ReadPeers();
+  }
 }
 
 void FrameStart(Core::System& system)

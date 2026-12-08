@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <memory>
 
 #include <SFML/Network.hpp>
@@ -26,6 +27,20 @@ class CoreTimingManager;
 namespace SerialInterface
 {
 void GBAConnectionWaiter_Shutdown();
+
+// A reply a link port holds until the device reads it, and when it landed.
+// One transfer is in flight at a time, so more than a couple held is a fault.
+struct GBALinkReply
+{
+  u64 landing;
+  u8 len;
+  std::array<u8, 5> data;
+};
+using GBALinkReplies = std::array<GBALinkReply, 8>;
+
+// The held replies in a state: the count, then every slot. With no port the
+// device keeps the same bytes, so a state loads with or without a bus.
+void DoGBALinkReplies(PointerWrap& p, size_t& count, GBALinkReplies& replies);
 
 class GBASockServer
 {
@@ -76,6 +91,7 @@ public:
   int TransferInterval() override;
   DataResponse GetData(u32& hi, u32& low) override;
   void SendCommand(u32 command, u8 poll) override;
+  void DoState(PointerWrap& p) override;
 
 private:
   enum class NextAction
