@@ -109,8 +109,11 @@ u64 s_grant = RETRO_LINK_UNBOUNDED;
 
 // Link work after GBALinkFrameEnd in the same retro_run.
 u64 s_late_calls = 0;
-// Transfers whose reply was due past the frame end, asked again next frame.
+// Polls for a reply due at or past the frame end, asked again next frame.
 u64 s_waits_deferred = 0;
+// Polls for a reply due inside the frame whose grant was still short of the
+// due tick after one advance, asked again after the SI's transfer interval.
+u64 s_waits_short = 0;
 
 // One controller port's lead, which the SI device borrows.
 class Port final : public GBALinkPort
@@ -184,8 +187,11 @@ public:
     msg[4] = data[0];
     if (len > 1)
       std::memcpy(&msg[5], &data[1], std::min<size_t>(len - 1, 4));
-    GetLinkInterface()->send_msg(m_handle, landing_ticks, RETRO_LINK_BROADCAST, msg.data(),
-                                 msg.size());
+    if (!GetLinkInterface()->send_msg(m_handle, landing_ticks, RETRO_LINK_BROADCAST, msg.data(),
+                                      msg.size()))
+    {
+      ERROR_LOG_FMT(CORE, "GBA link: command {:02x} landing at {} refused", data[0], landing_ticks);
+    }
   }
 
   // A check, not a wait: the SI device asks once the transfer time has passed,
@@ -193,11 +199,16 @@ public:
   // the CPU's overrun of it, which one advance covers.
   bool AwaitReply(u64 due_ticks) override
   {
-    if (due_ticks < s_frame_end && s_grant < due_ticks)
+    if (due_ticks >= s_frame_end)
+    {
+      ++s_waits_deferred;
+      return false;
+    }
+    if (s_grant < due_ticks)
       Advance(due_ticks);
-    if (due_ticks < s_frame_end && s_grant >= due_ticks)
+    if (s_grant >= due_ticks)
       return true;
-    ++s_waits_deferred;
+    ++s_waits_short;
     return false;
   }
 
@@ -380,12 +391,12 @@ void DetachPorts()
     return;
 
   const u64 fields_off_span = Core::FieldsOffSpan();
-  const auto level = s_late_calls || fields_off_span || s_waits_deferred ?
+  const auto level = s_late_calls || fields_off_span || s_waits_deferred || s_waits_short ?
                          Common::Log::LogLevel::LWARNING :
                          Common::Log::LogLevel::LINFO;
   GENERIC_LOG_FMT(Common::Log::LogType::CORE, level,
-                  "GBA link: late_calls {} fields_off_span {} waits_deferred {}", s_late_calls,
-                  fields_off_span, s_waits_deferred);
+                  "GBA link: late_calls {} fields_off_span {} waits_deferred {} waits_short {}",
+                  s_late_calls, fields_off_span, s_waits_deferred, s_waits_short);
 
   for (Port& port : s_ports)
     port.Detach();
@@ -400,6 +411,7 @@ void DetachPorts()
   s_grant = RETRO_LINK_UNBOUNDED;
   s_late_calls = 0;
   s_waits_deferred = 0;
+  s_waits_short = 0;
 }
 
 bool Attached()

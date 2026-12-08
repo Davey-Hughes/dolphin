@@ -379,8 +379,8 @@ int CSIDevice_GBA::RunBuffer(u8* buffer, int request_length)
     // Game Boy Advance has to have RUN to the point where it gave one. Waiting
     // for it here is the whole of the clock the socket version has to fake with
     // a time slice, and it is why this can be exact where that one is a guess.
-    // One due at or past this frame's end is asked for again after
-    // TransferInterval() cycles, in the next frame.
+    // One due at or past this frame's end, or not granted yet, is asked for
+    // again after TransferInterval() cycles: the first in the next frame.
     if (!m_sock_server.AwaitReply(m_timestamp_sent + static_cast<u64>(transfer_time)))
       return 0;
 

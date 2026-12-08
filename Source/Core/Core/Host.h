@@ -64,12 +64,15 @@ public:
   virtual bool Connected() = 0;
 
   // A command and, for a write, its four bytes, landing at the GBA at
-  // landing_ticks. A reply that landed before this transfer started, which the
-  // device gave up waiting for, is dropped.
+  // landing_ticks. The transfer started at landing_ticks less
+  // SIDevice_GetGBACommandTime for the command; a reply that landed before
+  // then, which the device gave up waiting for, is dropped.
   virtual void SendCommand(const u8* data, size_t len, u64 landing_ticks) = 0;
 
-  // Runs the bus until a reply due at due_ticks would have landed. False when
-  // due_ticks is at or past this frame's end: the transfer asks again later.
+  // A check, not a wait: true when the bus has granted this GameCube up to
+  // due_ticks, after at most one advance towards it. False, and counted, when
+  // due_ticks is at or past this frame's end or the grant is still short of
+  // it: the transfer asks again later.
   virtual bool AwaitReply(u64 due_ticks) = 0;
 
   // The reply that landed by due_ticks: its length, or 0 when none has.
