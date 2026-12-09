@@ -541,6 +541,59 @@ void retro_run(void)
     poll_microphone();
 }
 
+// After Dolphin's state the libretro path appends its own, the GBA link's, and
+// last in the buffer a trailer: a magic, the version of that tail's format and
+// its length. Dolphin's state carries no version on this path, so the trailer
+// is read first, and a state whose tail this build does not know is refused
+// before anything of it loads.
+static constexpr u32 STATE_TAIL_MAGIC = 0x54524C44;  // "DLRT"
+static constexpr u32 STATE_TAIL_VERSION = 1;
+static constexpr size_t STATE_TRAILER_SIZE = 3 * sizeof(u32);
+
+static u32 StateTailLength()
+{
+  size_t length = 0;
+  PointerWrap p((u8**)&length, sizeof(size_t), PointerWrap::Mode::Measure);
+  Libretro::GBALink::DoState(p);
+  return static_cast<u32>(length);
+}
+
+static void WriteStateTrailer(u8* at)
+{
+  u32 magic = STATE_TAIL_MAGIC;
+  u32 version = STATE_TAIL_VERSION;
+  u32 length = StateTailLength();
+  PointerWrap p(&at, STATE_TRAILER_SIZE, PointerWrap::Mode::Write);
+  p.Do(magic);
+  p.Do(version);
+  p.Do(length);
+}
+
+static bool StateTrailerMatches(const void* data, size_t size)
+{
+  const u32 length = StateTailLength();
+  if (size < STATE_TRAILER_SIZE + length)
+  {
+    ERROR_LOG_FMT(CORE, "State refused: {} bytes, too short for the libretro tail", size);
+    return false;
+  }
+  u8* at = const_cast<u8*>(static_cast<const u8*>(data)) + size - STATE_TRAILER_SIZE;
+  u32 magic = 0;
+  u32 version = 0;
+  u32 state_length = 0;
+  PointerWrap p(&at, STATE_TRAILER_SIZE, PointerWrap::Mode::Read);
+  p.Do(magic);
+  p.Do(version);
+  p.Do(state_length);
+  if (magic == STATE_TAIL_MAGIC && version == STATE_TAIL_VERSION && state_length == length)
+    return true;
+  ERROR_LOG_FMT(CORE,
+                "State refused: its libretro tail reads magic {:08x} version {} length {}, "
+                "this build writes {:08x} version {} length {}",
+                magic, version, state_length, STATE_TAIL_MAGIC, STATE_TAIL_VERSION, length);
+  return false;
+}
+
 size_t retro_serialize_size(void)
 {
   size_t size = 0;
@@ -563,14 +616,15 @@ size_t retro_serialize_size(void)
   if (system.IsDualCoreMode())
     ar->SetPassthrough(false);
 
-  return size;
+  return size + STATE_TRAILER_SIZE;
 }
 
 bool retro_serialize(void* data, size_t size)
 {
   Core::System& system = Core::System::GetInstance();
-  if (!Core::IsRunning(system))
+  if (!Core::IsRunning(system) || size < STATE_TRAILER_SIZE)
     return false;
+  u8* const trailer = static_cast<u8*>(data) + size - STATE_TRAILER_SIZE;
 
   AsyncRequests* ar = AsyncRequests::GetInstance();
 
@@ -581,10 +635,14 @@ bool retro_serialize(void* data, size_t size)
   if (!was_cpu)
     Core::DeclareAsCPUThread();
 
+  bool saved = false;
   Core::RunOnCPUThread(Core::System::GetInstance(), [&] {
-    PointerWrap p((u8**)&data, size, PointerWrap::Mode::Write);
+    PointerWrap p((u8**)&data, size - STATE_TRAILER_SIZE, PointerWrap::Mode::Write);
     State::DoState(Core::System::GetInstance(), p);
     Libretro::GBALink::DoState(p);
+    saved = p.IsWriteMode();
+    if (saved)
+      WriteStateTrailer(trailer);
   }, true);
 
   if (!was_cpu)
@@ -593,7 +651,7 @@ bool retro_serialize(void* data, size_t size)
   if (system.IsDualCoreMode())
     ar->SetPassthrough(false);
 
-  return true;
+  return saved;
 }
 
 bool retro_unserialize(const void* data, size_t size)
@@ -611,10 +669,16 @@ bool retro_unserialize(const void* data, size_t size)
   if (!was_cpu)
     Core::DeclareAsCPUThread();
 
+  bool loaded = false;
   Core::RunOnCPUThread(Core::System::GetInstance(), [&] {
-    PointerWrap p((u8**)&data, size, PointerWrap::Mode::Read);
+    if (!StateTrailerMatches(data, size))
+      return;
+    PointerWrap p((u8**)&data, size - STATE_TRAILER_SIZE, PointerWrap::Mode::Read);
     State::DoState(Core::System::GetInstance(), p);
     Libretro::GBALink::DoState(p);
+    loaded = p.IsReadMode();
+    if (!loaded)
+      ERROR_LOG_FMT(CORE, "State refused partway through: Dolphin's part may be loaded");
   }, true);
 
   if (!was_cpu)
@@ -623,7 +687,7 @@ bool retro_unserialize(const void* data, size_t size)
   if (system.IsDualCoreMode())
     ar->SetPassthrough(false);
 
-  return true;
+  return loaded;
 }
 
 unsigned retro_get_region()
