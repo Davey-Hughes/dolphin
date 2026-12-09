@@ -175,7 +175,9 @@ bool OnRunThread()
 void HandOverAndWait(HandOver& call)
 {
   const auto start = std::chrono::steady_clock::now();
-  s_hand_over.store(&call, std::memory_order_release);
+  // Sequentially consistent, as is the pump's check: Wakeup reads the loop's
+  // state after it, and with a weaker store may skip the wake and lose it.
+  s_hand_over.store(&call);
   Core::System::GetInstance().GetFifo().WakeGpuLoop();
   call.done.Wait();
   const auto waited = std::chrono::steady_clock::now() - start;
@@ -471,7 +473,7 @@ u64 AdvanceAllOnRunThread(u64 local, u64 request, bool reports)
 // yet parks this thread here while the frontend runs the other consoles.
 void ServeHandOver()
 {
-  if (!s_hand_over.load(std::memory_order_relaxed))
+  if (!s_hand_over.load())
     return;
   HandOver* call = s_hand_over.exchange(nullptr, std::memory_order_acquire);
   if (!call)
