@@ -298,7 +298,10 @@ State CPUManager::GetState() const
 
 const State* CPUManager::GetStatePtr() const
 {
-  return &m_state;
+  // The JIT reads the four bytes of the state directly.
+  static_assert(std::atomic<State>::is_always_lock_free &&
+                sizeof(std::atomic<State>) == sizeof(State));
+  return reinterpret_cast<const State*>(&m_state);
 }
 
 void CPUManager::Reset()
