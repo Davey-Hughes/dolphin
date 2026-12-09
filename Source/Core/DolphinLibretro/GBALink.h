@@ -25,8 +25,8 @@ void AttachPorts();
 void DetachPorts();
 bool Attached();
 // retro_serialize_size, retro_serialize and retro_unserialize, after Dolphin's
-// own state: the tick of the frame edge the ports stand at. A load numbers
-// them from it again.
+// own state: the tick of the frame edge the ports stand at, and the commands
+// held for the next frame start. A load numbers the ports from the tick again.
 void DoState(PointerWrap& p);
 
 // retro_run, around RunSingleFrame: the frame-start advance and the booking of

@@ -104,13 +104,27 @@ u64 s_local = 0;
 u64 s_promise = 0;
 u64 s_grant = RETRO_LINK_UNBOUNDED;
 
-// Link work after GBALinkFrameEnd in the same retro_run.
+// Link calls after GBALinkFrameEnd in the same retro_run that would need the
+// bus: a tick, an advance, or a wait for a reply that would have to advance.
 u64 s_late_calls = 0;
+// The block the CPU finishes after GBALinkFrameEnd: its commands, held for the
+// next frame start, and its takes of replies already landed.
+u64 s_held_sends = 0;
+u64 s_overrun_takes = 0;
 // Polls for a reply due at or past the frame end, asked again next frame.
 u64 s_waits_deferred = 0;
 // Polls for a reply due inside the frame whose grant was still short of the
 // due tick after one advance, asked again after the SI's transfer interval.
 u64 s_waits_short = 0;
+
+// A command made after the frame-end publish, sent at the next frame start
+// with the stamp it was made with.
+struct HeldSend
+{
+  bool held = false;
+  u64 stamp = 0;
+  std::array<u8, MSG_SIZE> msg{};
+};
 
 // One controller port's lead, which the SI device borrows.
 class Port final : public GBALinkPort
@@ -123,6 +137,7 @@ public:
     m_handle = handle;
     m_connected = false;
     m_held_count = 0;
+    m_send = {};
   }
 
   void Detach()
@@ -168,8 +183,6 @@ public:
 
   void SendCommand(const u8* data, size_t len, u64 landing_ticks) override
   {
-    if (!s_running)
-      ++s_late_calls;
     const auto cmd = static_cast<SerialInterface::EBufferCommands>(data[0]);
     const u64 start = landing_ticks - SerialInterface::SIDevice_GetGBACommandTime(
                                           Core::System::GetInstance().GetSystemTimers(), cmd);
@@ -178,23 +191,37 @@ public:
       stale++;
     Drop(stale);
 
-    if (landing_ticks < s_promise)
-    {
-      ERROR_LOG_FMT(CORE, "GBA link: command stamp {} below the promise {}", landing_ticks,
-                    s_promise);
-    }
-
     std::array<u8, MSG_SIZE> msg{};
     msg[0] = NL_JOY_CMD;
     msg[4] = data[0];
     if (len > 1)
       std::memcpy(&msg[5], &data[1], std::min<size_t>(len - 1, 4));
-    if (!GetLinkInterface()->send_msg(m_handle, landing_ticks, RETRO_LINK_BROADCAST, msg.data(),
-                                      msg.size()))
+
+    if (!s_running)
     {
-      ERROR_LOG_FMT(CORE, "GBA link: command {:02x} landing at {} refused", data[0], landing_ticks);
+      if (m_send.held)
+      {
+        ERROR_LOG_FMT(CORE, "GBA link: a command held already; {:02x} landing at {} is dropped",
+                      data[0], landing_ticks);
+        return;
+      }
+      m_send = {true, landing_ticks, msg};
+      ++s_held_sends;
+      return;
     }
+    Send(landing_ticks, msg);
   }
+
+  // At the frame start, after the frame-start advance.
+  void SendHeld()
+  {
+    if (!m_send.held)
+      return;
+    m_send.held = false;
+    Send(m_send.stamp, m_send.msg);
+  }
+
+  HeldSend& Held() { return m_send; }
 
   // A check, not a wait: the SI device asks once the transfer time has passed,
   // and by then the link tick has run the bus to the due tick, or to within
@@ -207,17 +234,26 @@ public:
       return false;
     }
     if (s_grant < due_ticks)
+    {
+      if (!s_running)
+      {
+        ++s_late_calls;
+        return false;
+      }
       Advance(due_ticks);
+    }
     if (s_grant >= due_ticks)
       return true;
     ++s_waits_short;
     return false;
   }
 
+  // Never advances, so after the frame end it reads only replies already
+  // landed.
   int TakeReply(u8* data, u8 bytes, u64 due_ticks) override
   {
     if (!s_running)
-      ++s_late_calls;
+      ++s_overrun_takes;
     if (!m_held_count || m_held[0].landing > due_ticks)
       return 0;
     const u8 got = std::min(bytes, m_held[0].len);
@@ -234,6 +270,17 @@ public:
   }
 
 private:
+  void Send(u64 stamp, const std::array<u8, MSG_SIZE>& msg)
+  {
+    if (stamp < s_promise)
+      ERROR_LOG_FMT(CORE, "GBA link: command stamp {} below the promise {}", stamp, s_promise);
+    if (!GetLinkInterface()->send_msg(m_handle, stamp, RETRO_LINK_BROADCAST, msg.data(),
+                                      msg.size()))
+    {
+      ERROR_LOG_FMT(CORE, "GBA link: command {:02x} landing at {} refused", msg[4], stamp);
+    }
+  }
+
   // Replies come off the bus in landing order, so they are held in it.
   void Hold(u64 landing, const std::array<u8, MSG_SIZE>& msg)
   {
@@ -262,6 +309,7 @@ private:
   bool m_connected = false;
   SerialInterface::GBALinkReplies m_held{};
   size_t m_held_count = 0;
+  HeldSend m_send;
 };
 
 std::array<Port, NUM_PORTS> s_ports;
@@ -400,8 +448,10 @@ void DetachPorts()
                          Common::Log::LogLevel::LWARNING :
                          Common::Log::LogLevel::LINFO;
   GENERIC_LOG_FMT(Common::Log::LogType::CORE, level,
-                  "GBA link: late_calls {} fields_off_span {} waits_deferred {} waits_short {}",
-                  s_late_calls, fields_off_span, s_waits_deferred, s_waits_short);
+                  "GBA link: late_calls {} held_sends {} overrun_takes {} fields_off_span {} "
+                  "waits_deferred {} waits_short {}",
+                  s_late_calls, s_held_sends, s_overrun_takes, fields_off_span, s_waits_deferred,
+                  s_waits_short);
 
   for (Port& port : s_ports)
     port.Detach();
@@ -415,6 +465,8 @@ void DetachPorts()
   s_promise = 0;
   s_grant = RETRO_LINK_UNBOUNDED;
   s_late_calls = 0;
+  s_held_sends = 0;
+  s_overrun_takes = 0;
   s_waits_deferred = 0;
   s_waits_short = 0;
 }
@@ -432,10 +484,21 @@ void DoState(PointerWrap& p)
   u64 edge = s_edge;
   p.Do(edge_known);
   p.Do(edge);
+  // A command the CPU made past the frame end waits across the edge.
+  std::array<HeldSend, NUM_PORTS> sends;
+  for (unsigned port = 0; port < NUM_PORTS; port++)
+  {
+    sends[port] = s_ports[port].Held();
+    p.Do(sends[port].held);
+    p.Do(sends[port].stamp);
+    p.Do(sends[port].msg);
+  }
   if (!p.IsReadMode() || !s_attached)
     return;
   s_edge_known = edge_known;
   s_edge = edge;
+  for (unsigned port = 0; port < NUM_PORTS; port++)
+    s_ports[port].Held() = s_ports[port].Handle() ? sends[port] : HeldSend{};
 
   // Nothing published before the load bounds the next advance. A state is
   // taken at a frame edge, where no link event is booked.
@@ -465,6 +528,8 @@ void FrameStart(Core::System& system)
   Core::SetFrameEndByTime(s_span);
 
   AdvanceAll(s_edge, s_edge, true);
+  for (Port& port : s_ports)
+    port.SendHeld();
 
   // Booked first, so that a tick due at the same tick comes after it.
   const u64 now = core_timing.GetTicks();
