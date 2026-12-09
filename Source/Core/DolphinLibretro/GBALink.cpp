@@ -347,6 +347,9 @@ void FrameEndDue(Core::System& system)
 {
   s_running = false;
   SerialInterface::CSIDevice_GBA::RemoveLinkEvents(system);
+  // The events due after this one run in the next retro_run, after its
+  // frame-start advance.
+  system.GetCoreTiming().EndDispatch();
   Core::EndFrameByTime(system);
 }
 }  // namespace
