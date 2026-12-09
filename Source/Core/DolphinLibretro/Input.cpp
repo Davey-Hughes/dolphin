@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <libretro.h>
 
@@ -117,6 +118,9 @@ namespace Input
 static retro_input_poll_t poll_cb = nullptr;
 static retro_input_state_t input_cb = nullptr;
 static struct retro_rumble_interface rumble{};
+// Dual core: each port's last motor strength, with RUMBLE_PENDING set until SendRumble sends it
+static constexpr u32 RUMBLE_PENDING = 0x10000;
+static std::array<std::atomic<u32>, 8> s_rumble{};
 static unsigned input_types[8];
 static bool g_init_wiimotes = false;
 static bool s_sensor_init_pending = false;
@@ -314,42 +318,61 @@ static std::string GetQualifiedName(unsigned port, unsigned device)
 class Device : public ciface::Core::Device
 {
 private:
-  class Button : public ciface::Core::Device::Input
+  // In dual core the CPU thread reads the pads, where no frontend callback may run: an input
+  // then reads the value Refresh took on retro_run's thread at the frame's start.
+  class CachedInput : public ciface::Core::Device::Input
+  {
+  public:
+    CachedInput(unsigned port, unsigned device, unsigned index, unsigned id)
+        : m_port(port), m_device(device), m_index(index), m_id(id)
+    {
+    }
+    void Refresh()
+    {
+      m_cache.store(input_cb(m_port, m_device, m_index, m_id), std::memory_order_relaxed);
+    }
+
+  protected:
+    s16 Read() const
+    {
+      if (Core::System::GetInstance().IsDualCoreMode())
+        return m_cache.load(std::memory_order_relaxed);
+      return input_cb(m_port, m_device, m_index, m_id);
+    }
+
+  private:
+    const unsigned m_port;
+    const unsigned m_device;
+    const unsigned m_index;
+    const unsigned m_id;
+    std::atomic<s16> m_cache{0};
+  };
+
+  class Button : public CachedInput
   {
   public:
     Button(unsigned port, unsigned device, unsigned index, unsigned id, const char* name)
-        : m_port(port), m_device(device), m_index(index), m_id(id), m_name(name)
+        : CachedInput(port, device, index, id), m_name(name)
     {
     }
     std::string GetName() const override { return m_name; }
-    ControlState GetState() const override { return input_cb(m_port, m_device, m_index, m_id); }
+    ControlState GetState() const override { return Read(); }
 
   private:
-    const unsigned m_port;
-    const unsigned m_device;
-    const unsigned m_index;
-    const unsigned m_id;
     const char* m_name;
   };
 
-  class Axis : public ciface::Core::Device::Input
+  class Axis : public CachedInput
   {
   public:
     Axis(unsigned port, unsigned device, unsigned index, unsigned id, s16 range, const char* name)
-        : m_port(port), m_device(device), m_index(index), m_id(id), m_range(range), m_name(name)
+        : CachedInput(port, device, index, id), m_range(range), m_name(name)
     {
     }
     std::string GetName() const override { return m_name; }
-    ControlState GetState() const override
-    {
-      return std::max(0.0, input_cb(m_port, m_device, m_index, m_id) / m_range);
-    }
+    ControlState GetState() const override { return std::max(0.0, Read() / m_range); }
 
   private:
-    const unsigned m_port;
-    const unsigned m_device;
-    const unsigned m_index;
-    const unsigned m_id;
     const ControlState m_range;
     const char* m_name;
   };
@@ -362,6 +385,12 @@ private:
     void SetState(ControlState state) override
     {
       u16 str = std::min(std::max(0.0, state), 1.0) * 0xFFFF;
+
+      if (Core::System::GetInstance().IsDualCoreMode())
+      {
+        s_rumble[m_port].store(RUMBLE_PENDING | str, std::memory_order_relaxed);
+        return;
+      }
 
       if (rumble.set_rumble_state)
       {
@@ -385,6 +414,11 @@ private:
 
 public:
   Device(unsigned device, unsigned port);
+  void RefreshCache()
+  {
+    for (Input* input : Inputs())
+      static_cast<CachedInput*>(input)->Refresh();
+  }
   ciface::Core::DeviceRemoval UpdateInput() override
   {
 #if 0
@@ -499,12 +533,22 @@ Device::Device(unsigned device, unsigned p) : m_device(device), m_port(p)
   }
 }
 
+// Every Device made here, for Update to refresh in dual core
+static std::vector<std::shared_ptr<Device>> s_devices;
+
+static void AddDevice(unsigned device, unsigned port)
+{
+  auto d = std::make_shared<Device>(device, port);
+  s_devices.push_back(d);
+  g_controller_interface.AddDevice(std::move(d));
+}
+
 static void AddDevicesForPort(unsigned port)
 {
-  g_controller_interface.AddDevice(std::make_shared<Device>(RETRO_DEVICE_JOYPAD, port));
-  g_controller_interface.AddDevice(std::make_shared<Device>(RETRO_DEVICE_ANALOG, port));
-  g_controller_interface.AddDevice(std::make_shared<Device>(RETRO_DEVICE_MOUSE, port));
-  g_controller_interface.AddDevice(std::make_shared<Device>(RETRO_DEVICE_POINTER, port));
+  AddDevice(RETRO_DEVICE_JOYPAD, port);
+  AddDevice(RETRO_DEVICE_ANALOG, port);
+  AddDevice(RETRO_DEVICE_MOUSE, port);
+  AddDevice(RETRO_DEVICE_POINTER, port);
 }
 
 #if 0
@@ -555,7 +599,7 @@ void Init(const WindowSystemInfo& wsi)
   }
 
   g_controller_interface.Initialize(wsi);
-  g_controller_interface.AddDevice(std::make_shared<Device>(RETRO_DEVICE_KEYBOARD, 0));
+  AddDevice(RETRO_DEVICE_KEYBOARD, 0);
 
   GCAdapter::Init();
   Pad::Initialize();
@@ -742,9 +786,12 @@ void Shutdown()
     sensor_enabled[i][SENSOR_GYRO] = false;
   }
   s_vr_motion = false;
+  // In dual core the rumble resets above wait for this
+  SendRumble();
 
   Keyboard::Shutdown();
   Pad::Shutdown();
+  s_devices.clear();
   g_controller_interface.Shutdown();
 
   rumble.set_rumble_state = nullptr;
@@ -909,6 +956,13 @@ void Update()
   }
 
   auto& system = Core::System::GetInstance();
+
+  if (system.IsDualCoreMode())
+  {
+    for (const auto& device : s_devices)
+      device->RefreshCache();
+  }
+
   bool gcMicEnable = Libretro::Options::GetCached<bool>(Libretro::Options::sysconf_gc::ENABLE_GAMECUBE_MIC);
 
   if (!system.IsWii() && Libretro::Input::g_has_microphone_support && gcMicEnable)
@@ -929,6 +983,20 @@ void Update()
 
   if (dsu_enabled)
     g_controller_interface.UpdateInput();
+}
+
+void SendRumble()
+{
+  for (unsigned port = 0; port < s_rumble.size(); ++port)
+  {
+    const u32 pending = s_rumble[port].exchange(0, std::memory_order_relaxed);
+    if ((pending & RUMBLE_PENDING) && rumble.set_rumble_state)
+    {
+      const u16 str = static_cast<u16>(pending);
+      rumble.set_rumble_state(port, RETRO_RUMBLE_WEAK, str);
+      rumble.set_rumble_state(port, RETRO_RUMBLE_STRONG, str);
+    }
+  }
 }
 
 static std::string GetQualifiedNameSensor(unsigned port)

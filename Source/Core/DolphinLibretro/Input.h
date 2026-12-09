@@ -58,6 +58,8 @@ void SetVRMotion(unsigned port, const float accel[3], const float gyro[3], const
 void UpdateAccelerometer(unsigned port);
 void UpdateGyro(unsigned port);
 void Update();
+// Dual core: sends, on retro_run's thread, the rumble the CPU thread set.
+void SendRumble();
 void Shutdown();
 void ResetControllers(const WiimoteUpdateFlags& f);
 void BluetoothPassthroughBind();

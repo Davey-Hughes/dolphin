@@ -19,6 +19,8 @@ static constexpr unsigned int LEGACY_DEFAULT_SAMPLE_RATE = 32000;
 
 void Reset();
 void Init();
+// Dual core: pushes, on retro_run's thread, what the CPU thread made since the last call.
+void PushPending();
 unsigned int GetCoreSampleRate();
 unsigned int GetRetroSampleRate();
 unsigned int GetActiveSampleRate();
@@ -36,7 +38,9 @@ public:
 
   void PushAudioForFrame();
   void MixAndPush(unsigned int num_samples);
+  void PushSamples(unsigned int num_samples);
   void Update(unsigned int num_samples) override;
+  void PushPending();
 
   void ProcessCallBack() override;
   void NewField() override;
@@ -45,6 +49,9 @@ private:
   s16 m_buffer[MAX_SAMPLES * 2];
   std::atomic<bool> m_callback_received{false};
   unsigned m_sample_rate{DEFAULT_SAMPLE_RATE};
+  // Dual core: what the CPU thread made and PushPending has not pushed yet
+  std::atomic<unsigned> m_pending_samples{0};
+  std::atomic<unsigned> m_pending_fields{0};
 };
 
 }  // namespace Audio

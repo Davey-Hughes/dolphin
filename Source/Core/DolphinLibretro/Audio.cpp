@@ -162,6 +162,18 @@ void Stream::Update(unsigned int num_samples)
     return;
   }
 
+  // In dual core this is the CPU thread: it only counts, and retro_run's thread pushes
+  if (Core::System::GetInstance().IsDualCoreMode())
+  {
+    m_pending_samples.fetch_add(num_samples, std::memory_order_release);
+    return;
+  }
+
+  PushSamples(num_samples);
+}
+
+void Stream::PushSamples(unsigned int num_samples)
+{
   if (!m_mixer || !batch_cb)
     return;
 
@@ -223,10 +235,27 @@ void Stream::MixAndPush(unsigned int num_samples)
   }
 }
 
-// Per frame sync: each field's samples go to the frontend from the CPU thread as the field ends,
+// Per frame sync: each field's samples go to the frontend as the field ends, from the CPU thread
+// in single core and from retro_run's thread, through PushPending, in dual core
 void Stream::NewField()
 {
+  if (Core::System::GetInstance().IsDualCoreMode())
+  {
+    if (g_use_call_back_audio == CallBackMode::SYNC_PER_FRAME)
+      m_pending_fields.fetch_add(1, std::memory_order_release);
+    return;
+  }
+
   PushAudioForFrame();
+}
+
+void Stream::PushPending()
+{
+  if (const unsigned samples = m_pending_samples.exchange(0, std::memory_order_acquire))
+    PushSamples(samples);
+
+  for (unsigned fields = m_pending_fields.exchange(0, std::memory_order_acquire); fields; --fields)
+    PushAudioForFrame();
 }
 
 void Stream::PushAudioForFrame()
@@ -249,6 +278,12 @@ void Stream::PushAudioForFrame()
   samples_for_frame = std::clamp(samples_for_frame, MIN_SAMPLES, MAX_SAMPLES);
 
   MixAndPush(samples_for_frame);
+}
+
+void PushPending()
+{
+  if (auto* stream = dynamic_cast<Stream*>(Core::System::GetInstance().GetSoundStream()))
+    stream->PushPending();
 }
 
 // Input:
