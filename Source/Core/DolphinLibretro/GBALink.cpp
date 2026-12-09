@@ -18,18 +18,24 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <thread>
 
 #include "Common/ChunkFile.h"
 #include "Common/CommonTypes.h"
+#include "Common/Event.h"
 #include "Common/Logging/Log.h"
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
+#include "Core/HW/CPU.h"
 #include "Core/HW/SI/SI_Device.h"
 #include "Core/HW/SI/SI_DeviceGBA.h"
 #include "Core/Host.h"
 #include "Core/System.h"
+#include "VideoCommon/Fifo.h"
 
 #include "DolphinLibretro/Link.h"
 
@@ -118,6 +124,83 @@ u64 s_waits_deferred = 0;
 // Polls for a reply due inside the frame whose grant was still short of the
 // due tick after one advance, asked again after the SI's transfer interval.
 u64 s_waits_short = 0;
+
+// The thread running retro_run, the only one the bus takes calls on.
+std::atomic<std::thread::id> s_run_thread;
+// From a frame start until the FrameEnd that closes it.
+bool s_frame_started = false;
+
+// In dual core the link calls come from the CPU's own thread. It hands each
+// to the retro_run thread, which makes it from RunGpuLoop's pump, and waits
+// for the answer.
+struct HandOver
+{
+  enum class Call
+  {
+    AdvanceAll,
+    Send,
+  };
+  Call call = Call::AdvanceAll;
+  // AdvanceAll's arguments and its lowest grant.
+  u64 local = 0;
+  u64 request = 0;
+  bool reports = false;
+  u64 grant = 0;
+  // send_msg's, and whether the bus took it.
+  retro_link_port_t* handle = nullptr;
+  u64 stamp = 0;
+  const u8* msg = nullptr;
+  bool sent = false;
+  Common::Event done;
+};
+
+// One call at a time, so the bus sees them in single core's order.
+std::atomic<HandOver*> s_hand_over{nullptr};
+// Kept across calls, since the retro_run thread may still be inside done.Set()
+// when the CPU thread wakes.
+thread_local HandOver tls_hand_over;
+
+// The hand-overs and the CPU thread's wait for each, counted on that thread,
+// and the retro_run thread's time making them.
+u64 s_hand_overs = 0;
+std::chrono::steady_clock::duration s_hand_over_waited{};
+std::chrono::steady_clock::duration s_hand_over_longest{};
+std::chrono::steady_clock::duration s_hand_over_served{};
+
+bool OnRunThread()
+{
+  return std::this_thread::get_id() == s_run_thread.load(std::memory_order_relaxed);
+}
+
+void HandOverAndWait(HandOver& call)
+{
+  const auto start = std::chrono::steady_clock::now();
+  s_hand_over.store(&call, std::memory_order_release);
+  Core::System::GetInstance().GetFifo().WakeGpuLoop();
+  call.done.Wait();
+  const auto waited = std::chrono::steady_clock::now() - start;
+  ++s_hand_overs;
+  s_hand_over_waited += waited;
+  s_hand_over_longest = std::max(s_hand_over_longest, waited);
+}
+
+bool SendMsg(retro_link_port_t* handle, u64 stamp, const u8* msg)
+{
+  return GetLinkInterface()->send_msg(handle, stamp, RETRO_LINK_BROADCAST, msg, MSG_SIZE);
+}
+
+bool SendOnRunThread(retro_link_port_t* handle, u64 stamp, const u8* msg)
+{
+  if (OnRunThread())
+    return SendMsg(handle, stamp, msg);
+  HandOver& call = tls_hand_over;
+  call.call = HandOver::Call::Send;
+  call.handle = handle;
+  call.stamp = stamp;
+  call.msg = msg;
+  HandOverAndWait(call);
+  return call.sent;
+}
 
 // A command made after GBALinkFrameEnd, sent at the next frame start with the
 // stamp it was made with.
@@ -280,11 +363,8 @@ private:
   {
     if (stamp < s_promise)
       ERROR_LOG_FMT(CORE, "GBA link: command stamp {} below the promise {}", stamp, s_promise);
-    if (!GetLinkInterface()->send_msg(m_handle, stamp, RETRO_LINK_BROADCAST, msg.data(),
-                                      msg.size()))
-    {
+    if (!SendOnRunThread(m_handle, stamp, msg.data()))
       ERROR_LOG_FMT(CORE, "GBA link: command {:02x} landing at {} refused", msg[4], stamp);
-    }
   }
 
   // Replies come off the bus in landing order, so they are held in it.
@@ -374,6 +454,65 @@ u64 AdvanceAll(u64 local, u64 request, bool reports)
   return s_grant;
 }
 
+u64 AdvanceAllOnRunThread(u64 local, u64 request, bool reports)
+{
+  if (OnRunThread())
+    return AdvanceAll(local, request, reports);
+  HandOver& call = tls_hand_over;
+  call.call = HandOver::Call::AdvanceAll;
+  call.local = local;
+  call.request = request;
+  call.reports = reports;
+  HandOverAndWait(call);
+  return call.grant;
+}
+
+// RunGpuLoop's pump, on the retro_run thread. An advance the bus cannot grant
+// yet parks this thread here while the frontend runs the other consoles.
+void ServeHandOver()
+{
+  if (!s_hand_over.load(std::memory_order_relaxed))
+    return;
+  HandOver* call = s_hand_over.exchange(nullptr, std::memory_order_acquire);
+  if (!call)
+    return;
+  const auto start = std::chrono::steady_clock::now();
+  switch (call->call)
+  {
+  case HandOver::Call::AdvanceAll:
+    call->grant = AdvanceAll(call->local, call->request, call->reports);
+    break;
+  case HandOver::Call::Send:
+    call->sent = SendMsg(call->handle, call->stamp, call->msg);
+    break;
+  }
+  s_hand_over_served += std::chrono::steady_clock::now() - start;
+  call->done.Set();
+}
+
+// FrameStart and FrameEnd book and remove CoreTiming events, which only the
+// CPU thread may. In dual core they run on the retro_run thread while the CPU
+// thread is idle, declared as it, as retro_serialize does.
+class AsCPUThread
+{
+public:
+  AsCPUThread() : m_was_cpu(Core::IsCPUThread())
+  {
+    if (!m_was_cpu)
+      Core::DeclareAsCPUThread();
+  }
+  ~AsCPUThread()
+  {
+    if (!m_was_cpu)
+      Core::UndeclareAsCPUThread();
+  }
+  AsCPUThread(const AsCPUThread&) = delete;
+  AsCPUThread& operator=(const AsCPUThread&) = delete;
+
+private:
+  bool m_was_cpu;
+};
+
 // The CPU meets the bus again at the lowest grant, and at most a promise's
 // reach after the tick it published. Nothing to meet while nothing bounds it.
 void BookTick(Core::System& system)
@@ -406,6 +545,15 @@ void FrameEndDue(Core::System& system)
   system.GetCoreTiming().EndDispatch();
   Core::EndFrameByTime(system);
 }
+
+// Dual core: DoFrameStep's, before it resumes the CPU thread, which can tick
+// or send at once. Paused is not idle: after a Break the CPU thread runs on to
+// its slice's end.
+void FrameStartHook(Core::System& system)
+{
+  system.GetCPU().WaitForIdle();
+  FrameStart(system);
+}
 }  // namespace
 
 void Probe()
@@ -419,11 +567,6 @@ void AttachPorts()
   Core::System& system = Core::System::GetInstance();
   if (!link || system.IsWii() || system.IsTriforce())
     return;
-  if (system.IsDualCoreMode())
-  {
-    WARN_LOG_FMT(CORE, "GBA link: no port attached: the CPU runs on a thread of its own");
-    return;
-  }
 
   for (unsigned port = 0; port < NUM_PORTS; port++)
   {
@@ -433,6 +576,12 @@ void AttachPorts()
   }
   if (!s_attached)
     return;
+
+  if (system.IsDualCoreMode())
+  {
+    system.GetFifo().SetGpuLoopPump(ServeHandOver);
+    Core::SetFrameStartHook(FrameStartHook);
+  }
 
   // The frame the core reports to the frontend: NTSC 8108100 ticks, PAL 9720000.
   // Not GetTicksPerField() at the first frame, where the boot video defaults
@@ -458,7 +607,16 @@ void DetachPorts()
                   "waits_deferred {} waits_short {}",
                   s_late_calls, s_held_sends, s_overrun_takes, fields_off_span, s_waits_deferred,
                   s_waits_short);
+  const auto us = [](std::chrono::steady_clock::duration d) {
+    return std::chrono::duration_cast<std::chrono::microseconds>(d).count();
+  };
+  INFO_LOG_FMT(CORE, "GBA link: hand-overs {} waited {} us (longest {} us) served {} us",
+               s_hand_overs, us(s_hand_over_waited), us(s_hand_over_longest),
+               us(s_hand_over_served));
 
+  Core::System& system = Core::System::GetInstance();
+  system.GetFifo().SetGpuLoopPump(nullptr);
+  Core::SetFrameStartHook(nullptr);
   for (Port& port : s_ports)
     port.Detach();
   Core::SetFrameEndByTime(0);
@@ -475,6 +633,11 @@ void DetachPorts()
   s_overrun_takes = 0;
   s_waits_deferred = 0;
   s_waits_short = 0;
+  s_frame_started = false;
+  s_hand_overs = 0;
+  s_hand_over_waited = {};
+  s_hand_over_longest = {};
+  s_hand_over_served = {};
 }
 
 bool Attached()
@@ -522,8 +685,15 @@ void DoState(PointerWrap& p)
   }
 }
 
+void EnterRun()
+{
+  s_run_thread.store(std::this_thread::get_id(), std::memory_order_relaxed);
+}
+
 void FrameStart(Core::System& system)
 {
+  AsCPUThread as_cpu_thread;
+  s_frame_started = true;
   auto& core_timing = system.GetCoreTiming();
   if (!s_edge_known)
   {
@@ -547,6 +717,8 @@ void FrameStart(Core::System& system)
 
 void FrameEnd(Core::System& system)
 {
+  AsCPUThread as_cpu_thread;
+  s_frame_started = false;
   SerialInterface::CSIDevice_GBA::RemoveLinkEvents(system);
   if (s_running)
   {
@@ -563,6 +735,11 @@ void FrameEnd(Core::System& system)
   s_edge = s_frame_end;
 }
 
+bool FrameStarted()
+{
+  return s_frame_started;
+}
+
 u64 Advance(u64 target)
 {
   if (!s_running)
@@ -573,7 +750,7 @@ u64 Advance(u64 target)
   const u64 now = Core::System::GetInstance().GetCoreTiming().GetTicks();
   const u64 local = std::min({now, s_grant, s_frame_end});
   const u64 safe = std::max(s_promise, local + PROMISE_AHEAD);
-  return AdvanceAll(local, std::min({target, safe, s_frame_end}), false);
+  return AdvanceAllOnRunThread(local, std::min({target, safe, s_frame_end}), false);
 }
 }  // namespace Libretro::GBALink
 

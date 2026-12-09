@@ -145,6 +145,16 @@ void FifoManager::StopGpuLoop()
 {
   m_gpu_mainloop.Stop(Common::BlockingLoop::StopMode::NonBlock);
 }
+
+void FifoManager::SetGpuLoopPump(void (*pump)())
+{
+  m_gpu_loop_pump = pump;
+}
+
+void FifoManager::WakeGpuLoop()
+{
+  m_gpu_mainloop.Wakeup();
+}
 #endif
 
 void FifoManager::EmulatorState(bool running)
@@ -301,6 +311,10 @@ void FifoManager::RunGpuLoop()
       [this] {
         // Run events from the CPU thread.
         AsyncRequests::GetInstance()->PullEvents();
+#ifdef __LIBRETRO__
+        if (m_gpu_loop_pump)
+          m_gpu_loop_pump();
+#endif
 
         // Do nothing while paused
         if (!m_emu_running_state.IsSet())
@@ -381,6 +395,10 @@ void FifoManager::RunGpuLoop()
             // leading the CPU thread to wait in Video_OutputXFB or Video_AccessEFB thus slowing
             // things down.
             AsyncRequests::GetInstance()->PullEvents();
+#ifdef __LIBRETRO__
+            if (m_gpu_loop_pump)
+              m_gpu_loop_pump();
+#endif
           }
 
           // fast skip remaining GPU time if fifo is empty

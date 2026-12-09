@@ -78,6 +78,9 @@ public:
 #ifdef __LIBRETRO__
   void PrepareGpuLoop();
   void StopGpuLoop();
+  // Called beside each AsyncRequests::PullEvents in RunGpuLoop; nullptr for none.
+  void SetGpuLoopPump(void (*pump)());
+  void WakeGpuLoop();
 #endif
 
 private:
@@ -128,6 +131,9 @@ private:
   Common::Event m_sync_wakeup_event;
 
   std::optional<Config::ConfigChangedCallbackID> m_config_callback_id = std::nullopt;
+#ifdef __LIBRETRO__
+  void (*m_gpu_loop_pump)() = nullptr;
+#endif
   bool m_config_sync_gpu = false;
   int m_config_sync_gpu_max_distance = 0;
   int m_config_sync_gpu_min_distance = 0;
