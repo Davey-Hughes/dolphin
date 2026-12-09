@@ -69,7 +69,7 @@ public:
   // then, which the device gave up waiting for, is dropped.
   virtual void SendCommand(const u8* data, size_t len, u64 landing_ticks) = 0;
 
-  // A check, not a wait: true when the bus has granted this GameCube up to
+  // A check, not a wait: true when the bus has granted this GameCube past
   // due_ticks, after at most one advance towards it. False, and counted, when
   // due_ticks is at or past this frame's end or the grant is still short of
   // it: the transfer asks again later.

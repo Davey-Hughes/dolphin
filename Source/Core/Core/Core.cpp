@@ -1225,6 +1225,11 @@ u64 FieldsOffSpan()
   return s_fields_off_span;
 }
 
+void ForgetLastField()
+{
+  s_field_known = false;
+}
+
 void SingleCorePostRunShutdown()
 {
 #ifdef USE_MEMORYWATCHER

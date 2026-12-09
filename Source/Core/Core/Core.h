@@ -209,6 +209,9 @@ void UpdateTitle(Core::System& system);
   void SetFrameEndByTime(u64 span_ticks);
   void EndFrameByTime(Core::System& system);
   u64 FieldsOffSpan();
+  // For a state load: the next field is taken as the first, and the fields counted so far are
+  // kept.
+  void ForgetLastField();
 #endif
 
 }  // namespace Core
