@@ -188,6 +188,8 @@ void CPUManager::Run()
           }
         }
         state_lock.lock();
+        // A job queued while the lock was released found no waiter to notify.
+        ExecutePendingJobs(state_lock);
         return m_state_cpu_step_instruction || !IsStepping();
       });
       if (!IsStepping())
