@@ -990,10 +990,6 @@ void Callback_FramePresented(const PresentInfo& present_info)
 void Callback_NewField(Core::System& system, u64 ticks)
 {
 #ifdef __LIBRETRO__
-  // Only the field that ends a frame step stops the dual-core loop, not the
-  // apploader's at boot, before the first step. A frame that ends by time
-  // stops it at EndFrameByTime.
-  const bool stop_gpu_loop = system.IsDualCoreMode() && !s_frame_end_span && s_frame_step;
   if (s_frame_end_span)
   {
     // Counted from the first field of the span on: the boot video defaults
@@ -1026,14 +1022,18 @@ void Callback_NewField(Core::System& system, u64 ticks)
     {
       s_frame_step = false;
       system.GetCPU().Break();
+#ifdef __LIBRETRO__
+      // Only the field that ends a frame step stops the dual-core loop, not
+      // the apploader's at boot, before the first step.
+      if (system.IsDualCoreMode())
+        system.GetCPU().StopGpuLoopWhenIdle();
+#endif
       NotifyStateChanged(Core::GetState(system));
     }
   }
 
   AchievementManager::GetInstance().DoFrame();
 #ifdef __LIBRETRO__
-  if (stop_gpu_loop)
-    system.GetFifo().StopGpuLoop();
   // frontend waiting on audio here holds the thread while
   // the frame is presented.
   if (SoundStream* sound_stream = system.GetSoundStream())
@@ -1232,7 +1232,7 @@ void EndFrameByTime(Core::System& system)
   s_frame_step = false;
   system.GetCPU().Break();
   if (system.IsDualCoreMode())
-    system.GetFifo().StopGpuLoop();
+    system.GetCPU().StopGpuLoopWhenIdle();
   NotifyStateChanged(Core::GetState(system));
 }
 

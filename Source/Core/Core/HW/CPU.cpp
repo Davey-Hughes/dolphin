@@ -160,6 +160,13 @@ void CPUManager::Run()
       state_lock.lock();
       m_state_cpu_thread_active = false;
       m_state_cpu_idle_cvar.notify_all();
+#ifdef __LIBRETRO__
+      if (m_stop_gpu_loop_when_idle)
+      {
+        m_stop_gpu_loop_when_idle = false;
+        m_system.GetFifo().StopGpuLoop();
+      }
+#endif
       break;
 
     case State::Stepping:
@@ -446,6 +453,11 @@ void CPUManager::WaitForIdle()
   std::unique_lock state_lock(m_state_change_lock);
   while (m_state_cpu_thread_active)
     m_state_cpu_idle_cvar.wait(state_lock);
+}
+
+void CPUManager::StopGpuLoopWhenIdle()
+{
+  m_stop_gpu_loop_when_idle = true;
 }
 #endif
 
