@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <queue>
@@ -129,8 +130,8 @@ private:
 
   // CPU Thread execution state.
   // Requires m_state_change_lock to modify the value.
-  // Read access is unsynchronized.
-  State m_state = State::PowerDown;
+  // Read access is unsynchronized, so it is atomic.
+  std::atomic<State> m_state{State::PowerDown};
 
   // Synchronizes SetStepping and PauseAndLock so only one instance can be
   // active at a time. Simplifies code by eliminating several edge cases where
