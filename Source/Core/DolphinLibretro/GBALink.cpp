@@ -108,17 +108,19 @@ u64 s_grant = RETRO_LINK_UNBOUNDED;
 // bus: a tick, an advance, or a wait for a reply that would have to advance.
 u64 s_late_calls = 0;
 // The block the CPU finishes after GBALinkFrameEnd: its commands, held for the
-// next frame start, and its takes of replies already landed.
+// next frame start, and its takes of replies already landed with its polls for
+// a reply due at or past the frame end.
 u64 s_held_sends = 0;
 u64 s_overrun_takes = 0;
-// Polls for a reply due at or past the frame end, asked again next frame.
+// Polls inside the frame for a reply due at or past its end, asked again next
+// frame.
 u64 s_waits_deferred = 0;
 // Polls for a reply due inside the frame whose grant was still short of the
 // due tick after one advance, asked again after the SI's transfer interval.
 u64 s_waits_short = 0;
 
-// A command made after the frame-end publish, sent at the next frame start
-// with the stamp it was made with.
+// A command made after GBALinkFrameEnd, sent at the next frame start with the
+// stamp it was made with.
 struct HeldSend
 {
   bool held = false;
@@ -231,7 +233,10 @@ public:
   {
     if (due_ticks >= s_frame_end)
     {
-      ++s_waits_deferred;
+      if (s_running)
+        ++s_waits_deferred;
+      else
+        ++s_overrun_takes;
       return false;
     }
     if (s_grant <= due_ticks)
