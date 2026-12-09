@@ -1166,6 +1166,11 @@ void DoFrameStep(Core::System& system)
     // if already paused, frame advance for 1 frame
     s_stop_frame_step = false;
     s_frame_step = true;
+#ifdef __LIBRETRO__
+    // Before the CPU runs, so that a stop it makes before RunGpuLoop starts is kept
+    if (system.IsDualCoreMode())
+      system.GetFifo().PrepareGpuLoop();
+#endif
     SetState(system, State::Running, false);
   }
   else if (!s_frame_step)
