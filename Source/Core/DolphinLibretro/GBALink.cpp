@@ -168,6 +168,8 @@ public:
 
   void SendCommand(const u8* data, size_t len, u64 landing_ticks) override
   {
+    if (!s_running)
+      ++s_late_calls;
     const auto cmd = static_cast<SerialInterface::EBufferCommands>(data[0]);
     const u64 start = landing_ticks - SerialInterface::SIDevice_GetGBACommandTime(
                                           Core::System::GetInstance().GetSystemTimers(), cmd);
@@ -214,6 +216,8 @@ public:
 
   int TakeReply(u8* data, u8 bytes, u64 due_ticks) override
   {
+    if (!s_running)
+      ++s_late_calls;
     if (!m_held_count || m_held[0].landing > due_ticks)
       return 0;
     const u8 got = std::min(bytes, m_held[0].len);
