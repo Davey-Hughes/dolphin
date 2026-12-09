@@ -116,6 +116,9 @@ public:
   // From a thread other than the CPU thread: waits until the CPU thread is out of its run loop.
   // Stepping alone is not that, since Break does not wait.
   void WaitForIdle();
+  // On the CPU thread, after the Break that ends a dual-core frame step: the GPU loop is stopped
+  // once this thread is out of its run loop, so the loop serves every request made until then.
+  void StopGpuLoopWhenIdle();
 #endif
 private:
   void FlushStepSyncEventLocked();
@@ -159,6 +162,8 @@ private:
   Core::System& m_system;
 #ifdef __LIBRETRO__
   std::atomic<bool> cpu_run_state_reached{false};
+  // Set and read on the CPU thread only.
+  bool m_stop_gpu_loop_when_idle = false;
 #endif
 };
 }  // namespace CPU

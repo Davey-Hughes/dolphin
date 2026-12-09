@@ -525,8 +525,8 @@ void retro_run(void)
   {
     Core::DoFrameStep(system);
     system.GetFifo().RunGpuLoop();
-    // The loop ends at the frame end, which the CPU thread reaches only after
-    // its last link call is made, and from which it hands over none.
+    // The loop ends once the CPU thread is out of its run loop after the frame
+    // end, from which it hands over nothing: this wait returns at once.
     if (Libretro::GBALink::FrameStarted())
     {
       system.GetCPU().WaitForIdle();
