@@ -225,7 +225,8 @@ public:
 
   // A check, not a wait: the SI device asks once the transfer time has passed,
   // and by then the link tick has run the bus to the due tick, or to within
-  // the CPU's overrun of it, which one advance covers.
+  // the CPU's overrun of it, which one advance covers. A reply landing at the
+  // due tick is received once the grant passes it.
   bool AwaitReply(u64 due_ticks) override
   {
     if (due_ticks >= s_frame_end)
@@ -233,16 +234,16 @@ public:
       ++s_waits_deferred;
       return false;
     }
-    if (s_grant < due_ticks)
+    if (s_grant <= due_ticks)
     {
       if (!s_running)
       {
         ++s_late_calls;
         return false;
       }
-      Advance(due_ticks);
+      Advance(due_ticks + 1);
     }
-    if (s_grant >= due_ticks)
+    if (s_grant > due_ticks)
       return true;
     ++s_waits_short;
     return false;
@@ -444,9 +445,9 @@ void DetachPorts()
     return;
 
   const u64 fields_off_span = Core::FieldsOffSpan();
-  const auto level = s_late_calls || fields_off_span || s_waits_deferred || s_waits_short ?
-                         Common::Log::LogLevel::LWARNING :
-                         Common::Log::LogLevel::LINFO;
+  const auto level = s_late_calls                     ? Common::Log::LogLevel::LERROR :
+                     fields_off_span || s_waits_short ? Common::Log::LogLevel::LWARNING :
+                                                        Common::Log::LogLevel::LINFO;
   GENERIC_LOG_FMT(Common::Log::LogType::CORE, level,
                   "GBA link: late_calls {} held_sends {} overrun_takes {} fields_off_span {} "
                   "waits_deferred {} waits_short {}",
@@ -499,6 +500,7 @@ void DoState(PointerWrap& p)
   s_edge = edge;
   for (unsigned port = 0; port < NUM_PORTS; port++)
     s_ports[port].Held() = s_ports[port].Handle() ? sends[port] : HeldSend{};
+  Core::ForgetLastField();
 
   // Nothing published before the load bounds the next advance. A state is
   // taken at a frame edge, where no link event is booked.
