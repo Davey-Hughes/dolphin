@@ -346,6 +346,9 @@ void CoreTimingManager::MoveEvents()
 
 void CoreTimingManager::Advance()
 {
+#ifdef __LIBRETRO__
+  m_end_dispatch = false;
+#endif
   CPUThreadConfigCallback::CheckForConfigChanges();
 
   MoveEvents();
@@ -363,6 +366,10 @@ void CoreTimingManager::Advance()
 
   while (!m_event_queue.empty() && m_event_queue.front().time <= m_globals.global_timer)
   {
+#ifdef __LIBRETRO__
+    if (m_end_dispatch)
+      break;
+#endif
     Event evt = m_event_queue.front();
     std::ranges::pop_heap(m_event_queue, std::ranges::greater{});
     m_event_queue.pop_back();
@@ -377,6 +384,10 @@ void CoreTimingManager::Advance()
     m_globals.slice_length = static_cast<int>(
         std::min<s64>(m_event_queue.front().time - m_globals.global_timer, MAX_SLICE_LENGTH));
   }
+#ifdef __LIBRETRO__
+  if (m_end_dispatch)
+    m_globals.slice_length = 0;
+#endif
 
   ppc_state.downcount = CyclesToDowncount(m_globals.slice_length);
 
@@ -386,6 +397,13 @@ void CoreTimingManager::Advance()
   //        Pokemon Box refuses to boot if the first exception from the audio DMA is received late
   power_pc.CheckExternalExceptions();
 }
+
+#ifdef __LIBRETRO__
+void CoreTimingManager::EndDispatch()
+{
+  m_end_dispatch = true;
+}
+#endif
 
 TimePoint CoreTimingManager::CalculateTargetHostTimeInternal(s64 target_cycle)
 {

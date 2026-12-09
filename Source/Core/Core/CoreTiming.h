@@ -133,6 +133,12 @@ public:
   void Advance();
   void MoveEvents();
 
+#ifdef __LIBRETRO__
+  // From inside an event's callback: Advance runs no further event and leaves the rest queued,
+  // and the next slice ends at once. The next Advance runs them.
+  void EndDispatch();
+#endif
+
   // Pretend that the main CPU has executed enough cycles to reach the next event.
   void Idle();
 
@@ -202,6 +208,10 @@ private:
 
   // Are we in a function that has been called from Advance()
   bool m_is_global_timer_sane = false;
+
+#ifdef __LIBRETRO__
+  bool m_end_dispatch = false;
+#endif
 
   EventType* m_ev_lost = nullptr;
 
