@@ -524,6 +524,9 @@ void retro_run(void)
   {
     Core::DoFrameStep(system);
     system.GetFifo().RunGpuLoop();
+    // What the CPU thread made for the frontend, handed over on this thread
+    Libretro::Audio::PushPending();
+    Libretro::Input::SendRumble();
   }
   else
   {
