@@ -1027,7 +1027,8 @@ void Callback_NewField(Core::System& system, u64 ticks)
 
   AchievementManager::GetInstance().DoFrame();
 #ifdef __LIBRETRO__
-  if (system.IsDualCoreMode())
+  // A frame that ends by time stops the loop at EndFrameByTime.
+  if (system.IsDualCoreMode() && !s_frame_end_span)
     system.GetFifo().StopGpuLoop();
   // frontend waiting on audio here holds the thread while
   // the frame is presented.
@@ -1214,6 +1215,8 @@ void EndFrameByTime(Core::System& system)
 {
   s_frame_step = false;
   system.GetCPU().Break();
+  if (system.IsDualCoreMode())
+    system.GetFifo().StopGpuLoop();
   NotifyStateChanged(Core::GetState(system));
 }
 
