@@ -440,4 +440,13 @@ void CPUManager::AddCPUThreadJob(Common::MoveOnlyFunction<void()> function)
   m_pending_jobs.push(std::move(function));
 }
 
+#ifdef __LIBRETRO__
+void CPUManager::WaitForIdle()
+{
+  std::unique_lock state_lock(m_state_change_lock);
+  while (m_state_cpu_thread_active)
+    m_state_cpu_idle_cvar.wait(state_lock);
+}
+#endif
+
 }  // namespace CPU

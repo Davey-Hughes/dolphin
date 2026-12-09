@@ -225,6 +225,7 @@ void retro_reset(void)
 
 void retro_run(void)
 {
+  Libretro::GBALink::EnterRun();
   Libretro::Input::InitSensors();
   Libretro::Options::CheckForUpdatedVariables();
   Libretro::FrameTiming::CheckForFastForwarding();
@@ -524,6 +525,13 @@ void retro_run(void)
   {
     Core::DoFrameStep(system);
     system.GetFifo().RunGpuLoop();
+    // The loop ends at the frame end, which the CPU thread reaches only after
+    // its last link call is made, and from which it hands over none.
+    if (Libretro::GBALink::FrameStarted())
+    {
+      system.GetCPU().WaitForIdle();
+      Libretro::GBALink::FrameEnd(system);
+    }
     // What the CPU thread made for the frontend, handed over on this thread
     Libretro::Audio::PushPending();
     Libretro::Input::SendRumble();

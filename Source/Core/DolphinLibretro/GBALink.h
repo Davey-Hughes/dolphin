@@ -19,7 +19,7 @@ namespace Libretro::GBALink
 {
 // Gives the frontend the four ports' entries. retro_init.
 void Probe();
-// retro_load_game: attaches the four ports for a GameCube disc in single core.
+// retro_load_game: attaches the four ports for a GameCube disc.
 void AttachPorts();
 // retro_unload_game, before the core shuts down. Logs the counters.
 void DetachPorts();
@@ -29,10 +29,17 @@ bool Attached();
 // held for the next frame start. A load numbers the ports from the tick again.
 void DoState(PointerWrap& p);
 
+// retro_run, first: the thread the bus takes calls on. A link call made on
+// another, the CPU thread in dual core, is handed over to it.
+void EnterRun();
+
 // retro_run, around RunSingleFrame: the frame-start advance and the booking of
-// the frame-end and link tick events, then the frame-end publish.
+// the frame-end and link tick events, then the frame-end publish. In dual core
+// FrameStart is made by DoFrameStep as it resumes the CPU thread, and FrameEnd
+// after RunGpuLoop once that thread is idle, if FrameStarted().
 void FrameStart(Core::System& system);
 void FrameEnd(Core::System& system);
+bool FrameStarted();
 
 // Publishes where the GameCube stands and asks to run on to target, never past
 // the promise or the frame end. Receives what landed. Returns the lowest grant.

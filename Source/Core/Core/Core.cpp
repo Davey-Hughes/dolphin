@@ -121,6 +121,7 @@ static bool s_field_known = false;
 static bool s_field_on_span = false;
 static u64 s_field_ticks = 0;
 static u64 s_fields_off_span = 0;
+static void (*s_frame_start_hook)(Core::System&) = nullptr;
 #endif
 
 // Threads other than the CPU thread must hold this when taking on the role of the CPU thread.
@@ -1173,6 +1174,8 @@ void DoFrameStep(Core::System& system)
     // Before the CPU runs, so that a stop it makes before RunGpuLoop starts is kept
     if (system.IsDualCoreMode())
       system.GetFifo().PrepareGpuLoop();
+    if (s_frame_start_hook)
+      s_frame_start_hook(system);
 #endif
     SetState(system, State::Running, false);
   }
@@ -1217,6 +1220,11 @@ void SetFrameEndByTime(u64 span_ticks)
   s_field_known = false;
   s_field_on_span = false;
   s_fields_off_span = 0;
+}
+
+void SetFrameStartHook(void (*hook)(Core::System& system))
+{
+  s_frame_start_hook = hook;
 }
 
 void EndFrameByTime(Core::System& system)

@@ -112,6 +112,10 @@ public:
   {
     return cpu_run_state_reached.load(std::memory_order_acquire);
   }
+
+  // From a thread other than the CPU thread: waits until the CPU thread is out of its run loop.
+  // Stepping alone is not that, since Break does not wait.
+  void WaitForIdle();
 #endif
 private:
   void FlushStepSyncEventLocked();

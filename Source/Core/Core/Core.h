@@ -208,6 +208,9 @@ void UpdateTitle(Core::System& system);
   // on, fields of another interval are counted.
   void SetFrameEndByTime(u64 span_ticks);
   void EndFrameByTime(Core::System& system);
+  // Called by DoFrameStep, on its thread, when it resumes a paused CPU for a frame, before the
+  // CPU runs; nullptr for none.
+  void SetFrameStartHook(void (*hook)(Core::System& system));
   u64 FieldsOffSpan();
   // For a state load: the next field is taken as the first, and the fields counted so far are
   // kept.
