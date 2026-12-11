@@ -29,6 +29,7 @@
 #include "DolphinLibretro/Audio.h"
 #include "DolphinLibretro/GBALink.h"
 #include "DolphinLibretro/Input.h"
+#include "DolphinLibretro/Link.h"
 #include "DolphinLibretro/Log.h"
 #include "DolphinLibretro/Common/VFile.h"
 #include "DolphinLibretro/Common/Globals.h"
@@ -365,9 +366,18 @@ bool retro_load_game(const struct retro_game_info* game)
   Config::SetBase(Config::MAIN_DSP_HLE,
                      Libretro::GetOption<bool>(audio::DSP_HLE, /*def=*/true));
 
-  // dual core (true) or single core (false)
-  Config::SetBase(Config::MAIN_CPU_THREAD,
-    Libretro::GetOption<bool>(core::MAIN_CPU_THREAD, /*def=*/true));
+  // "enabled" runs single core while linked (dual core's CPU thread hands each link call to the
+  // retro_run thread, which is slower); "always" keeps dual core.
+  const std::string cpu_thread =
+      Libretro::GetOption<std::string>(core::MAIN_CPU_THREAD, /*def=*/"enabled");
+  bool dual_core = cpu_thread != "disabled";
+  if (dual_core && cpu_thread != "always" && Libretro::GetLinkInterface())
+  {
+    INFO_LOG_FMT(BOOT, "Single core while linked; {} = always keeps the CPU thread",
+                 core::MAIN_CPU_THREAD);
+    dual_core = false;
+  }
+  Config::SetBase(Config::MAIN_CPU_THREAD, dual_core);
 
   Config::SetBase(Config::MAIN_LOAD_GAME_INTO_MEMORY,
     Libretro::GetOption<bool>(core::MAIN_LOAD_GAME_INTO_MEMORY, /*def=*/false));
