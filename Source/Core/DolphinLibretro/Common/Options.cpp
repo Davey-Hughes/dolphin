@@ -165,12 +165,13 @@ static struct retro_core_option_v2_definition option_defs[] = {
     Libretro::Options::core::MAIN_CPU_THREAD,
     "Core > Dual Core Mode",
     "Dual Core Mode",
-    "Enable dual-core CPU emulation. Requires core RESTART.",
+    "Enable dual-core CPU emulation. 'Enabled' runs single core while linked to other consoles, which is faster; 'Always' keeps dual core then too. Requires core RESTART.",
     nullptr,
     CATEGORY_CORE,
     {
       { "disabled", "Disabled" },
       { "enabled",  "Enabled" },
+      { "always",   "Always (Even When Linked)" },
       { nullptr, nullptr }
     },
     "enabled"
