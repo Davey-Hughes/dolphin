@@ -368,15 +368,16 @@ bool retro_load_game(const struct retro_game_info* game)
 
   // dual core (true) or single core (false). Linked, "enabled" runs single core: dual core's
   // CPU thread hands each link call to the retro_run thread, which is slower.
-  bool cpu_thread = Libretro::GetOption<bool>(core::MAIN_CPU_THREAD, /*def=*/true);
-  if (cpu_thread && Libretro::GetLinkInterface() &&
-      Libretro::GetOption<std::string>(core::MAIN_CPU_THREAD, "enabled") != "always")
+  const std::string cpu_thread =
+    Libretro::GetOption<std::string>(core::MAIN_CPU_THREAD, /*def=*/"enabled");
+  bool dual_core = cpu_thread != "disabled";
+  if (dual_core && cpu_thread != "always" && Libretro::GetLinkInterface())
   {
     INFO_LOG_FMT(BOOT, "Single core while linked; {} = always keeps the CPU thread",
                  core::MAIN_CPU_THREAD);
-    cpu_thread = false;
+    dual_core = false;
   }
-  Config::SetBase(Config::MAIN_CPU_THREAD, cpu_thread);
+  Config::SetBase(Config::MAIN_CPU_THREAD, dual_core);
 
   Config::SetBase(Config::MAIN_LOAD_GAME_INTO_MEMORY,
     Libretro::GetOption<bool>(core::MAIN_LOAD_GAME_INTO_MEMORY, /*def=*/false));
